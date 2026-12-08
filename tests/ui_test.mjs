@@ -173,6 +173,7 @@ await page.waitForSelector('#medir-panel:not([hidden])');
 const pt = (lat, lng) => page.evaluate(([a, b]) => window.__map.fire('click', { latlng: { lat: a, lng: b } }), [lat, lng]);
 await pt(41.8, -3.5); await pt(41.8, -3.499);
 ok(/^8[23] m$/.test((await page.textContent('#medir-panel .resultado')).trim()), 'mide la distancia (≈83 m)');
+ok(!(await page.textContent('#medir-panel')).includes('null'), 'panel de medir sin «null»');
 await page.click('#medir-panel >> text=Superficie');
 await pt(41.801, -3.499); await pt(41.801, -3.5);
 const sup = await page.textContent('#medir-panel .resultado');
@@ -246,7 +247,7 @@ ok(await page.evaluate(() => { const c = JSON.parse(localStorage.getItem('tierra
 await page.evaluate(() => window.__map.fire('click', { latlng: { lat: 41.8005, lng: -3.4995 } }));
 await page.waitForFunction(() => document.querySelector('#sheet-body').textContent.includes('09174A0 0500012'));
 const cat = await page.textContent('#sheet-body');
-ok(cat.includes('Parcela 12') && cat.includes('0,92 ha') && cat.includes('Labor o labradio secano'), 'ficha del Catastro con referencia, superficie y cultivos');
+ok(cat.includes('Parcela 12') && cat.includes('0,92 ha') && cat.includes('Labor o labradio secano') && !cat.includes('null'), 'ficha del Catastro con referencia, superficie y cultivos');
 await page.waitForTimeout(500);
 await page.screenshot({ path: `${SHOTS}/17-catastro.png` });
 await page.click('#sheet >> text=Ver en la Sede del Catastro');
@@ -280,6 +281,14 @@ await page.selectOption('dialog select', { label: 'Papá' });
 await page.click('dialog button[type=submit]');
 await page.waitForFunction(() => document.querySelector('#tierras-content').textContent.includes('de Papá'), null, { timeout: 10000 });
 ok(true, 'el administrador cambia el dueño y sigue viéndola');
+
+// 9k. Sesiones abiertas
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Cambiar mi nombre o contraseña');
+await page.waitForFunction(() => document.querySelector('#dialog-body').textContent.includes('este dispositivo'), null, { timeout: 10000 });
+ok((await page.textContent('#dialog-body')).includes('Sesiones abiertas') && !(await page.textContent('#dialog-body')).includes('null'), 'lista de sesiones abiertas, sin «null»');
+await page.screenshot({ path: `${SHOTS}/21-sesiones.png`, fullPage: true });
+await page.click('#dialog-close');
 
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });

@@ -134,6 +134,15 @@ def _migrar(conn):
     if "vis_version" not in _columnas(conn, "users"):
         conn.execute("ALTER TABLE users ADD COLUMN vis_version INTEGER NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS parcelas_owner ON parcelas(owner_id)")
+    # v1.0.9: sesiones con IP; intentos fallidos guardados (sobreviven a reinicios).
+    cols = _columnas(conn, "tokens")
+    if "ip" not in cols:
+        conn.execute("ALTER TABLE tokens ADD COLUMN ip TEXT")
+    if "last_ip" not in cols:
+        conn.execute("ALTER TABLE tokens ADD COLUMN last_ip TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS login_fallos (
+        clave TEXT NOT NULL, ts INTEGER NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS login_fallos_clave ON login_fallos(clave, ts)")
     conn.execute("""CREATE TABLE IF NOT EXISTS compartidos (
         owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

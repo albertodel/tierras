@@ -9,6 +9,7 @@ services:
       - TZ=Europe/Madrid
       - TRUST_PROXY=1                     # IP real del visitante vía Cloudflare/NPM (límite de intentos)
       - TILE_REGION=-4.4,41.3,-2.5,43.4   # zona servida a zoom alto (Burgos y alrededores)
+      - DISCORD_WEBHOOK=${DISCORD_WEBHOOK} # opcional: avisos de bloqueos e inicios de sesión nuevos
     ports:
       - "8090:8000"                       # acceso en casa: http://192.168.1.10:8090 o tierras.pi vía NPM
     volumes:

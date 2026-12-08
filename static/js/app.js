@@ -12,6 +12,8 @@ import {
 } from './util.js';
 
 const $ = (sel) => document.querySelector(sel);
+// Como replaceChildren, pero ignorando los huecos (null/undefined/false) en lugar de pintarlos como texto.
+const rellenar = (nodo, ...hijos) => nodo.replaceChildren(...hijos.flat().filter((h) => h !== null && h !== undefined && h !== false));
 let config = { pueblos: [], titulares: [] };
 let vistaActual = 'mapa';
 let mapaIniciado = false;
@@ -123,8 +125,11 @@ $('#auth-form').addEventListener('submit', async (e) => {
 
 function dispositivo() {
   const ua = navigator.userAgent;
-  const so = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac/i.test(ua) ? 'Mac' : 'Otro';
-  return `${so} · navegador`;
+  const so = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'Otro';
+  const nav = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox'
+    : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'navegador';
+  const app = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? ' (app instalada)' : '';
+  return `${so} · ${nav}${app}`;
 }
 
 function sesionCaducada(acc) {
@@ -312,7 +317,7 @@ function abrirPunto(latlng) {
   sheetFeature = null;
   sheetPunto = null;
   mapa.limpiarResaltado();
-  $('#sheet-body').replaceChildren(
+  rellenar($('#sheet-body'),
     el('h2', { id: 'sheet-title', text: 'Punto en el mapa' }),
     bloquePunto(latlng.lat, latlng.lng, { titulo: 'Coordenadas' }));
   $('#sheet').hidden = false;
@@ -337,7 +342,7 @@ async function consultarCatastro(latlng) {
   const id = ++catastroId;
   sheetFeature = null; sheetPunto = null;
   mapa.limpiarResaltado();
-  $('#sheet-body').replaceChildren(el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
+  rellenar($('#sheet-body'), el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
     el('p', { class: 'muted', text: 'Consultando el Catastro…' }));
   $('#sheet').hidden = false;
   let d;
@@ -345,7 +350,7 @@ async function consultarCatastro(latlng) {
     d = await api(`/api/catastro/punto?lat=${latlng.lat.toFixed(7)}&lon=${latlng.lng.toFixed(7)}`, { timeout: 45000 });
   } catch (e) {
     if (id !== catastroId) return;
-    $('#sheet-body').replaceChildren(el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
+    rellenar($('#sheet-body'), el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
       el('p', { class: 'form-error', text: e instanceof OfflineError ? 'Sin conexión: la consulta al Catastro necesita internet.' : e.message }),
       bloquePunto(latlng.lat, latlng.lng));
     return;
@@ -355,7 +360,7 @@ async function consultarCatastro(latlng) {
   mapa.resaltar([feature], { zoom: false, color: '#ff1744' });
   const ha = d.superficie_m2 ? d.superficie_m2 / 10000 : null;
   const ref = `${d.refcat.slice(0, 7)} ${d.refcat.slice(7)}`;
-  $('#sheet-body').replaceChildren(
+  rellenar($('#sheet-body'),
     el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
     d.descripcion ? el('p', { class: 'muted', text: d.descripcion }) : null,
     el('dl', { class: 'kv' },
@@ -418,7 +423,7 @@ function renderSheet() {
   const mia = store.getState().parcelas.get(f.id);
   const esMia = mia && !mia.deleted;
   const body = $('#sheet-body');
-  body.replaceChildren();
+  rellenar(body);
   const puebloTxt = esMia ? (mia.pueblo || puebloDe(p)) : puebloDe(p);
 
   if (esMia) {
@@ -500,7 +505,7 @@ let onDialogClose = null;
 
 function abrirDialogo(titulo, ...contenido) {
   $('#dialog-title').textContent = titulo;
-  $('#dialog-body').replaceChildren(...contenido.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  rellenar($('#dialog-body'), ...contenido.flat().filter((c) => c !== null && c !== undefined && c !== false));
   if (!dialog.open) dialog.showModal();
   const first = $('#dialog-body').querySelector('input:not([type=checkbox]), select, textarea');
   if (first && !matchMedia('(pointer: coarse)').matches) first.focus();
@@ -600,7 +605,7 @@ function dialogoBuscar() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     error.textContent = '';
-    resultados.replaceChildren();
+    rellenar(resultados);
     if (!pol.value) { error.textContent = 'Escribe al menos el polígono.'; return; }
     localStorage.setItem('tierras.ultimoPueblo', pueblo.value);
     btn.disabled = true; btn.textContent = 'Buscando…';
@@ -695,7 +700,7 @@ function pintarMedir(r) {
       : el('p', { class: 'resultado' }, `${fmtHa(r.superficie / 10000)}`,
         el('small', { text: `${nf0.format(r.superficie)} m² · perímetro ${fmtDist(r.distancia)}` }));
   }
-  panel.replaceChildren(
+  rellenar(panel,
     seg,
     el('div', { 'aria-live': 'polite' }, resultado),
     el('div', { class: 'btn-row' },
@@ -753,7 +758,7 @@ function renderTierras() {
   const cont = $('#tierras-content');
   const gs = grupos();
   const totalHa = gs.reduce((s, g) => s + g.ha, 0);
-  cont.replaceChildren();
+  rellenar(cont);
   if (!gs.length) {
     cont.append(el('div', { class: 'empty' },
       icon(['M3 20h18', 'M5 20V9l7-5 7 5v11']),
@@ -974,7 +979,7 @@ function tarjetaNota(n) {
 
 function renderNotas() {
   const cont = $('#notas-content');
-  cont.replaceChildren();
+  rellenar(cont);
   const todas = store.notasVisibles();
   const gs = grupos();
   if (todas.length) {
@@ -1234,7 +1239,7 @@ function confirmarEnLinea(zona, texto) {
       el('div', { class: 'btn-row' },
         el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => { caja.remove(); resolve(false); } }),
         el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar', onclick: () => { caja.remove(); resolve(true); } })));
-    zona.replaceChildren(caja);
+    rellenar(zona, caja);
   });
 }
 
@@ -1301,7 +1306,31 @@ function dialogoPerfil() {
       toast('Contraseña cambiada.');
     } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
   });
-  abrirDialogo('Mi cuenta', fNombre, el('hr'), fPass, error);
+  const sesiones = el('div', {}, el('p', { class: 'muted', text: 'Cargando…' }));
+  const pintarSesiones = (lista) => {
+    const fmt = (ms) => new Date(ms).toLocaleString('es-ES', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    rellenar(sesiones,
+      el('ul', { class: 'list' }, lista.map((s) => el('li', { class: 'card' },
+        el('strong', { text: s.device }), s.actual ? el('span', { class: 'badge', style: 'margin-left:0.5rem', text: 'este dispositivo' }) : null,
+        el('div', { class: 'muted', text: `Último uso: ${fmt(s.last_used)}${s.ip ? ` · IP ${s.ip}` : ''}` }),
+        el('div', { class: 'muted', text: `Desde: ${fmt(s.created_at)}` }),
+        s.actual ? null : el('button', { class: 'btn btn-danger', type: 'button', text: 'Cerrar esta sesión', style: 'margin-top:0.5rem', onclick: async () => {
+          if (!(await confirmar(`Se cerrará la sesión en «${s.device}». Ese dispositivo tendrá que volver a entrar con la contraseña.`, { ok: 'Cerrar sesión', peligro: true }))) return dialogoPerfil();
+          try { await api(`/api/me/sesiones/${s.id}`, { method: 'DELETE' }); toast('Sesión cerrada.'); } catch (e) { toast(e.message, { error: true }); }
+          dialogoPerfil();
+        } })))),
+      lista.length > 1 ? el('button', { class: 'btn btn-danger btn-block', type: 'button', text: 'Cerrar todas las demás', onclick: async () => {
+        if (!(await confirmar('Se cerrarán todas tus sesiones menos la de este dispositivo. Úsalo si has perdido un móvil.', { ok: 'Cerrar las demás', peligro: true }))) return dialogoPerfil();
+        try { await api('/api/me/sesiones/cerrar-otras', { method: 'POST' }); toast('Sesiones cerradas.'); } catch (e) { toast(e.message, { error: true }); }
+        dialogoPerfil();
+      } }) : null);
+  };
+  api('/api/me/sesiones').then((r) => pintarSesiones(r.sesiones))
+    .catch((e) => rellenar(sesiones, el('p', { class: 'muted', text: e instanceof OfflineError ? 'Sin conexión: no se pueden ver las sesiones.' : e.message })));
+  abrirDialogo('Mi cuenta', fNombre, el('hr'), fPass, error, el('hr'),
+    el('h3', { text: 'Sesiones abiertas' }),
+    el('p', { class: 'muted', text: 'Dispositivos donde está abierta tu cuenta. Si pierdes un móvil, cierra su sesión desde aquí.' }),
+    sesiones);
 }
 
 // ---- Usuarios (admin) ----
@@ -1337,6 +1366,11 @@ function editarUsuario(u) {
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: dialogoUsuarios }),
       el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })),
+    nuevo || u.id === store.currentUser()?.id ? null : el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cerrar todas sus sesiones', onclick: async () => {
+      if (!(await confirmar(`${u.display_name} tendrá que volver a entrar con su contraseña en todos sus dispositivos.`, { ok: 'Cerrar sesiones', peligro: true }))) return editarUsuario(u);
+      try { const r = await api(`/api/usuarios/${u.id}/cerrar-sesiones`, { method: 'POST' }); toast(`Sesiones cerradas: ${r.cerradas}.`); } catch (err) { toast(err.message, { error: true }); }
+      editarUsuario(u);
+    } })),
     nuevo ? null : el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-danger', type: 'button', text: 'Borrar usuario', onclick: async () => {
       if (!(await confirmar(`Se borrará el usuario ${u.display_name}. Sus notas se conservan.`, { ok: 'Borrar', peligro: true }))) return editarUsuario(u);
       try { await api(`/api/usuarios/${u.id}`, { method: 'DELETE' }); toast('Usuario borrado.'); } catch (err) { toast(err.message, { error: true }); }
@@ -1366,7 +1400,7 @@ function dialogoPueblos(nueva = null) {
   const error = el('p', { class: 'form-error', role: 'alert' });
 
   const pintar = () => {
-    cont.replaceChildren(...filas.map((p, i) => {
+    rellenar(cont, ...filas.map((p, i) => {
       const inp = (k, label, tipo = 'number') => {
         const input = el('input', { type: tipo, inputmode: tipo === 'number' ? 'numeric' : null, value: p[k] ?? '' });
         input.addEventListener('input', () => { p[k] = input.value; });

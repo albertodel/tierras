@@ -5,12 +5,11 @@ import hashlib
 import hmac
 import os
 import secrets
-import threading
 import time
 
 from flask import g, jsonify, request
 
-from . import db
+from . import avisos, db
 
 TOKEN_MAX_IDLE_DAYS = int(os.environ.get("TOKEN_MAX_IDLE_DAYS", "180"))
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "1") == "1"
@@ -52,11 +51,21 @@ def _hash_token(token: str) -> str:
 def create_token(user_id: int, device: str) -> str:
     token = secrets.token_urlsafe(32)
     now = db.now_ms()
+    ip = client_ip()
     conn = db.connect()
-    conn.execute("INSERT INTO tokens(token_hash, user_id, device, created_at, last_used) "
-                 "VALUES (?, ?, ?, ?, ?)", (_hash_token(token), user_id, device[:120], now, now))
+    conn.execute("INSERT INTO tokens(token_hash, user_id, device, created_at, last_used, ip, last_ip) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?)", (_hash_token(token), user_id, device[:120], now, now, ip, ip))
     conn.commit()
     return token
+
+
+def session_id(token_hash: str) -> str:
+    """Identificador corto y público de una sesión (no permite reconstruir el token)."""
+    return token_hash[:16]
+
+
+def current_session_id():
+    return session_id(_hash_token(g.token))
 
 
 def revoke_token(token: str):
@@ -78,7 +87,8 @@ def user_from_token(token: str):
         return None
     # Actualiza "último uso" como mucho una vez por hora para no escribir en cada petición.
     if now - row["last_used"] > 3600 * 1000:
-        conn.execute("UPDATE tokens SET last_used = ? WHERE token_hash = ?", (now, _hash_token(token)))
+        conn.execute("UPDATE tokens SET last_used = ?, last_ip = ? WHERE token_hash = ?",
+                     (now, client_ip(), _hash_token(token)))
         conn.commit()
     return row
 
@@ -118,10 +128,8 @@ def admin_required(fn):
     return wrapper
 
 
-# --- Límite de intentos ------------------------------------------------------
+# --- Límite de intentos (guardado en la base de datos) ---------------------------
 
-_attempts = {}
-_attempts_lock = threading.Lock()
 MAX_FAILS = 5
 WINDOW_S = 15 * 60
 
@@ -141,30 +149,45 @@ def _keys(username):
     return ("ip:" + client_ip(), "user:" + (username or "").lower())
 
 
+def _limite(clave):
+    # Por IP se bloquea pronto; por usuario se tolera más, para que un ataque
+    # desde fuera no deje a la familia sin poder entrar.
+    return MAX_FAILS if clave.startswith("ip:") else MAX_FAILS * 4
+
+
 def is_locked(username) -> int:
     """Devuelve los segundos que quedan de bloqueo (0 si no está bloqueado)."""
     now = time.time()
-    with _attempts_lock:
-        wait = 0
-        for key in _keys(username):
-            fails = [t for t in _attempts.get(key, []) if now - t < WINDOW_S]
-            _attempts[key] = fails
-            # Por IP se bloquea pronto; por usuario se tolera más, para que un
-            # ataque desde fuera no deje a la familia sin poder entrar.
-            limit = MAX_FAILS if key.startswith("ip:") else MAX_FAILS * 4
-            if len(fails) >= limit:
-                wait = max(wait, int(WINDOW_S - (now - fails[0])) + 1)
-        return wait
+    desde = int((now - WINDOW_S) * 1000)
+    conn = db.connect()
+    wait = 0
+    for clave in _keys(username):
+        rows = conn.execute("SELECT ts FROM login_fallos WHERE clave = ? AND ts > ? ORDER BY ts",
+                            (clave, desde)).fetchall()
+        if len(rows) >= _limite(clave):
+            wait = max(wait, int(WINDOW_S - (now - rows[0]["ts"] / 1000)) + 1)
+    return wait
 
 
 def register_fail(username):
-    now = time.time()
-    with _attempts_lock:
-        for key in _keys(username):
-            _attempts.setdefault(key, []).append(now)
+    now = db.now_ms()
+    conn = db.connect()
+    conn.execute("DELETE FROM login_fallos WHERE ts < ?", (now - WINDOW_S * 1000,))
+    for clave in _keys(username):
+        conn.execute("INSERT INTO login_fallos(clave, ts) VALUES (?, ?)", (clave, now))
+    conn.commit()
+    # ¿Acaba de quedar bloqueado algo? Aviso a Discord (como mucho uno cada 15 min por clave).
+    for clave in _keys(username):
+        n = conn.execute("SELECT COUNT(*) FROM login_fallos WHERE clave = ? AND ts > ?",
+                         (clave, now - WINDOW_S * 1000)).fetchone()[0]
+        if n >= _limite(clave):
+            que = f"la IP {clave[3:]}" if clave.startswith("ip:") else f"el usuario «{clave[5:]}»"
+            avisos.enviar(f"🔒 **Mis Tierras**: bloqueado {que} durante 15 min tras {n} intentos fallidos "
+                          f"(último intento: usuario «{username}», IP {client_ip()}).", clave=f"bloqueo:{clave}")
 
 
 def clear_fails(username):
-    with _attempts_lock:
-        for key in _keys(username):
-            _attempts.pop(key, None)
+    conn = db.connect()
+    for clave in _keys(username):
+        conn.execute("DELETE FROM login_fallos WHERE clave = ?", (clave,))
+    conn.commit()

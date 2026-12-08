@@ -377,3 +377,57 @@ def test_pueblos_en_orden_alfabetico(client):
         {"nombre": "Hinojar del Rey", "provincia": 9, "municipio": 174},
         {"nombre": "Brazacorta", "provincia": 9, "municipio": 55}]})
     assert [p["nombre"] for p in r.json["pueblos"]] == ["Ávila de prueba", "Brazacorta", "Hinojar del Rey", "Quintanarraya"]
+
+
+def test_bloqueo_sobrevive_reinicio(client, tmp_path):
+    setup_admin(client)
+    for _ in range(5):
+        client.post("/api/login", json={"username": "alberto", "password": "mal"})
+    # "Reinicio": se vuelve a crear la app sobre la misma carpeta de datos
+    for mod in [m for m in list(sys.modules) if m == "app" or m.startswith("app.")]:
+        del sys.modules[mod]
+    app2 = importlib.import_module("app").create_app()
+    app2.testing = True
+    c2 = app2.test_client()
+    assert c2.post("/api/login", json={"username": "alberto", "password": "secreto123"}).status_code == 429
+
+
+def test_avisos_discord(client, monkeypatch):
+    from app import avisos
+    enviados = []
+    monkeypatch.setenv("DISCORD_WEBHOOK", "https://discord.example/webhook")
+    monkeypatch.setattr(avisos.requests, "post", lambda url, json=None, timeout=None: enviados.append(json["content"]))
+    monkeypatch.setattr(avisos.threading, "Thread", lambda target, daemon=None: type("T", (), {"start": lambda self: target()})())
+    setup_admin(client)
+    client.post("/api/login", json={"username": "alberto", "password": "secreto123", "device": "Android · Chrome"})
+    assert any("dispositivo nuevo" in m and "Android · Chrome" in m for m in enviados)
+    n = len(enviados)
+    client.post("/api/login", json={"username": "alberto", "password": "secreto123", "device": "Android · Chrome"})
+    assert len(enviados) == n          # mismo dispositivo e IP: sin aviso
+    for _ in range(5):
+        client.post("/api/login", json={"username": "alberto", "password": "mal"})
+    bloqueos = [m for m in enviados if "bloqueado" in m]
+    assert len(bloqueos) == 1 and "IP" in bloqueos[0]
+    client.post("/api/login", json={"username": "alberto", "password": "mal"})
+    assert len([m for m in enviados if "bloqueado" in m]) == 1   # no inunda el canal
+
+
+def test_sesiones(client):
+    t1 = setup_admin(client)
+    t2 = client.post("/api/login", json={"username": "alberto", "password": "secreto123", "device": "iPhone · Safari"}).json["token"]
+    t3 = client.post("/api/login", json={"username": "alberto", "password": "secreto123", "device": "Windows · Chrome"}).json["token"]
+    s = client.get("/api/me/sesiones", headers=auth(t1)).json["sesiones"]
+    assert len(s) == 3 and sum(x["actual"] for x in s) == 1
+    otra = next(x for x in s if x["device"] == "iPhone · Safari")
+    s = client.delete(f"/api/me/sesiones/{otra['id']}", headers=auth(t1)).json["sesiones"]
+    assert len(s) == 2
+    assert client.get("/api/me", headers=auth(t2)).status_code == 401
+    client.post("/api/me/sesiones/cerrar-otras", headers=auth(t1))
+    assert client.get("/api/me", headers=auth(t3)).status_code == 401
+    assert client.get("/api/me", headers=auth(t1)).status_code == 200
+    # el administrador puede cerrar todas las sesiones de otro usuario
+    client.post("/api/usuarios", headers=auth(t1), json={"username": "padre", "display_name": "Papá", "password": "campo2026"})
+    tp = client.post("/api/login", json={"username": "padre", "password": "campo2026"}).json["token"]
+    uid = client.get("/api/me", headers=auth(tp)).json["user"]["id"]
+    assert client.post(f"/api/usuarios/{uid}/cerrar-sesiones", headers=auth(t1)).json["cerradas"] == 1
+    assert client.get("/api/me", headers=auth(tp)).status_code == 401

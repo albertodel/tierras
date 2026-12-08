@@ -9,9 +9,9 @@ from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 import unicodedata
 
-from . import auth, catastro, db, sigpac, tiles
+from . import auth, avisos, catastro, db, sigpac, tiles
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -136,7 +136,14 @@ def create_app():
             auth.register_fail(username)
             return err("credenciales", "Usuario o contraseña incorrectos.", 401)
         auth.clear_fails(username)
-        token = auth.create_token(row["id"], _str(data.get("device"), 120) or "navegador")
+        device = _str(data.get("device"), 120) or "navegador"
+        conn = db.connect()
+        conocido = conn.execute("SELECT 1 FROM tokens WHERE user_id = ? AND device = ? AND (ip = ? OR last_ip = ?)",
+                                (row["id"], device, auth.client_ip(), auth.client_ip())).fetchone()
+        token = auth.create_token(row["id"], device)
+        if not conocido:
+            avisos.enviar(f"🔑 **Mis Tierras**: {row['display_name']} (@{row['username']}) ha entrado desde un "
+                          f"dispositivo nuevo: {device}, IP {auth.client_ip()}.")
         return jsonify(token=token, user=auth.public_user(row))
 
     @app.post("/api/logout")
@@ -162,6 +169,49 @@ def create_app():
         conn.commit()
         row = conn.execute("SELECT * FROM users WHERE id = ?", (g.user["id"],)).fetchone()
         return jsonify(user=auth.public_user(row))
+
+    # --- Sesiones abiertas -------------------------------------------------------------
+    def sesiones_de(uid):
+        actual = auth.current_session_id()
+        rows = db.connect().execute(
+            "SELECT token_hash, device, created_at, last_used, ip, last_ip FROM tokens WHERE user_id = ?"
+            " ORDER BY last_used DESC", (uid,)).fetchall()
+        return [{"id": auth.session_id(r["token_hash"]), "device": r["device"] or "navegador",
+                 "created_at": r["created_at"], "last_used": r["last_used"],
+                 "ip": r["last_ip"] or r["ip"] or "", "actual": auth.session_id(r["token_hash"]) == actual}
+                for r in rows]
+
+    @app.get("/api/me/sesiones")
+    @auth.login_required
+    def mis_sesiones():
+        return jsonify(sesiones=sesiones_de(g.user["id"]))
+
+    @app.delete("/api/me/sesiones/<sid>")
+    @auth.login_required
+    def cerrar_sesion(sid):
+        if not re.fullmatch(r"[0-9a-f]{16}", sid):
+            return err("sesion", "Sesión no válida.")
+        conn = db.connect()
+        conn.execute("DELETE FROM tokens WHERE user_id = ? AND substr(token_hash, 1, 16) = ?", (g.user["id"], sid))
+        conn.commit()
+        return jsonify(sesiones=sesiones_de(g.user["id"]))
+
+    @app.post("/api/me/sesiones/cerrar-otras")
+    @auth.login_required
+    def cerrar_otras():
+        conn = db.connect()
+        conn.execute("DELETE FROM tokens WHERE user_id = ? AND substr(token_hash, 1, 16) != ?",
+                     (g.user["id"], auth.current_session_id()))
+        conn.commit()
+        return jsonify(sesiones=sesiones_de(g.user["id"]))
+
+    @app.post("/api/usuarios/<int:uid>/cerrar-sesiones")
+    @auth.admin_required
+    def cerrar_sesiones_usuario(uid):
+        conn = db.connect()
+        n = conn.execute("DELETE FROM tokens WHERE user_id = ?", (uid,)).rowcount
+        conn.commit()
+        return jsonify(ok=True, cerradas=n)
 
     @app.post("/api/me/password")
     @auth.login_required

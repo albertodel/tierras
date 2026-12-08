@@ -26,7 +26,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 | Foto aérea / mapa | WMTS del IGN (PNOA y mapa base), servidos a través de la Pi (`/tiles/...`) con caché en disco (`/cache/tiles`) |
 | Móvil | IndexedDB (tierras, notas y cola de envíos) + service worker (app y teselas sin conexión) |
 | Sincronización | `POST /api/sync` con revisiones; si dos personas cambian lo mismo, gana el último cambio. Cuando cambia lo que un usuario puede ver (compartir, cambio de dueño) recibe una copia completa |
-| Sesiones | Token por dispositivo y cuenta (caduca tras 180 días sin uso). Bloqueo de 15 min tras 5 intentos fallidos desde la misma IP |
+| Sesiones | Token por dispositivo y cuenta (caduca tras 180 días sin uso); lista de sesiones abiertas con opción de cerrarlas. Bloqueo de 15 min tras 5 intentos fallidos desde la misma IP (20 por usuario), guardado en la base de datos. Avisos opcionales a Discord |
 
 **Importante:** el modo sin conexión y el GPS solo funcionan entrando por **HTTPS** (es una exigencia de los navegadores). Por eso el acceso desde fuera va por un túnel de Cloudflare. En casa, por `http://tierras.pi`, todo lo demás funciona.
 
@@ -83,7 +83,7 @@ tests/run_ui.sh                     # interfaz con Playwright (necesita node + p
 python tests/run_dev.py             # servidor local con datos simulados en :8765
 ```
 
-Variables de entorno: `DATA_DIR`, `TILE_DIR`, `TILE_REGION` (zona servida a zoom ≥ 9), `CATASTRO_WMS`, `CATASTRO_LAYERS`, `SIGPAC_API`, `SIGPAC_CACHE_DAYS`, `TOKEN_MAX_IDLE_DAYS`, `TRUST_PROXY`, `DB_SNAPSHOT`, `DB_SNAPSHOT_HOUR`.
+Variables de entorno: `DISCORD_WEBHOOK` (avisos de accesos bloqueados e inicios de sesión desde dispositivos nuevos), `DATA_DIR`, `TILE_DIR`, `TILE_REGION` (zona servida a zoom ≥ 9), `CATASTRO_WMS`, `CATASTRO_LAYERS`, `SIGPAC_API`, `SIGPAC_CACHE_DAYS`, `TOKEN_MAX_IDLE_DAYS`, `TRUST_PROXY`, `DB_SNAPSHOT`, `DB_SNAPSHOT_HOUR`.
 
 ## Ideas para más adelante
 
