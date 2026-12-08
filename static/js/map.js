@@ -12,6 +12,9 @@ const VIEW_KEY = 'tierras.vista';
 let map;
 let baseFoto;
 let baseMapa;
+let catastroLayer;
+const CAPAS_KEY = 'tierras.capas';
+let capas = { base: 'foto', catastro: false, recintos: true };
 let recintosLayer;
 let misLayer;
 let resaltadoLayer;
@@ -20,12 +23,14 @@ let gpsWatch = null;
 let ultimaPos = null;
 const cargados = new Map();          // key -> layer de recinto
 let onSelect = () => {};
+let onPunto = () => {};
 let hint = () => {};
 
 export function getMap() { return map; }
 
-export function init({ onSelectFeature, setHint }) {
+export function init({ onSelectFeature, onLongPress, setHint }) {
   onSelect = onSelectFeature;
+  onPunto = onLongPress || onPunto;
   hint = setHint;
   let vista = null;
   try { vista = JSON.parse(localStorage.getItem(VIEW_KEY)); } catch { /* nada */ }
@@ -39,11 +44,18 @@ export function init({ onSelectFeature, setHint }) {
 
   baseFoto = L.tileLayer('/tiles/foto/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 19, attribution: ATTR });
   baseMapa = L.tileLayer('/tiles/mapa/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 18, attribution: ATTR });
-  baseFoto.addTo(map);
+  catastroLayer = L.tileLayer('/tiles/catastro/{z}/{x}/{y}', {
+    minZoom: 15, maxZoom: 19, maxNativeZoom: 19, opacity: 0.9, zIndex: 5,
+    attribution: 'Parcelas: <a href="https://www.sedecatastro.gob.es" target="_blank" rel="noopener">© D. G. del Catastro</a>',
+  });
 
   recintosLayer = L.layerGroup().addTo(map);
   misLayer = L.layerGroup().addTo(map);
   resaltadoLayer = L.layerGroup().addTo(map);
+  try { capas = { ...capas, ...JSON.parse(localStorage.getItem(CAPAS_KEY)) }; } catch { /* nada */ }
+  aplicarCapas();
+  // Mantener pulsado (o clic derecho) en cualquier punto: coordenadas y cómo llegar.
+  map.on('contextmenu', (ev) => { if (!medicion) onPunto(ev.latlng); });
 
   map.on('moveend', debounce(() => {
     localStorage.setItem(VIEW_KEY, JSON.stringify({ c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() }));
@@ -58,9 +70,22 @@ export function init({ onSelectFeature, setHint }) {
 
 export function invalidate() { map?.invalidateSize(); }
 
-export function toggleBase() {
-  if (map.hasLayer(baseFoto)) { map.removeLayer(baseFoto); baseMapa.addTo(map); return 'foto'; }
-  map.removeLayer(baseMapa); baseFoto.addTo(map); return 'mapa';
+export const getCapas = () => ({ ...capas });
+
+export function setCapas(cambios) {
+  capas = { ...capas, ...cambios };
+  localStorage.setItem(CAPAS_KEY, JSON.stringify(capas));
+  aplicarCapas();
+}
+
+function aplicarCapas() {
+  const [poner, quitar] = capas.base === 'mapa' ? [baseMapa, baseFoto] : [baseFoto, baseMapa];
+  if (map.hasLayer(quitar)) map.removeLayer(quitar);
+  if (!map.hasLayer(poner)) poner.addTo(map);
+  if (capas.catastro && !map.hasLayer(catastroLayer)) catastroLayer.addTo(map);
+  if (!capas.catastro && map.hasLayer(catastroLayer)) map.removeLayer(catastroLayer);
+  if (capas.recintos && !map.hasLayer(recintosLayer)) recintosLayer.addTo(map);
+  if (!capas.recintos && map.hasLayer(recintosLayer)) map.removeLayer(recintosLayer);
 }
 
 function bboxActual() {
@@ -141,7 +166,7 @@ function añadirRecintos(features) {
   for (const f of features) {
     if (cargados.has(f.id)) continue;
     const layer = L.geoJSON(f, { style: estiloRecinto, interactive: true, bubblingMouseEvents: false });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(f, false); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(f, false, ev.latlng); });
     layer.addTo(recintosLayer);
     cargados.set(f.id, { layer, f });
   }
@@ -174,7 +199,7 @@ function pintarMias() {
       style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
       bubblingMouseEvents: false,
     });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(feature, true); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(feature, true, ev.latlng); });
     const label = el('span', { text: p.nombre || `${p.props.poligono}/${p.props.parcela}` });
     layer.bindTooltip(label, { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
     layer.addTo(misLayer);

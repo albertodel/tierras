@@ -4,6 +4,10 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 
 - **Mapa** con la foto aérea del PNOA (IGN) y los recintos SIGPAC. Tocas un recinto y pulsas **«Es mía»**, o lo buscas por pueblo, polígono y parcela.
 - **Mis tierras**: lista por pueblo con las hectáreas (calculadas a partir del recinto, son aproximadas).
+- **Medir** distancias y superficies tocando el mapa o caminando con el GPS.
+- **Cómo llegar** (abre Google Maps), **coordenadas** (decimales y UTM) del punto tocado o mantenido pulsado.
+- **Capas**: foto aérea o mapa, recintos SIGPAC y **parcelas del Catastro** (WMS de la D. G. del Catastro, a través de la Pi).
+- **Imprimir o guardar en PDF** el plano de una tierra con sus datos y notas.
 - **Notas** del campo por tierra y fecha. Se pueden escribir **sin cobertura** y se envían solas al volver la conexión.
 - **Varias cuentas** abiertas en el mismo móvil; se cambia de una a otra tocando el avatar, sin contraseña.
 - **Accesibilidad**: tamaño de letra (por defecto el del sistema; en iPhone sigue el *Tamaño del texto* de Ajustes), tema claro u oscuro, contraste alto, botones grandes, letra en negrita y sin animaciones.
@@ -77,7 +81,7 @@ tests/run_ui.sh                     # interfaz con Playwright (necesita node + p
 python tests/run_dev.py             # servidor local con datos simulados en :8765
 ```
 
-Variables de entorno: `DATA_DIR`, `TILE_DIR`, `TILE_REGION` (zona servida a zoom ≥ 9), `SIGPAC_API`, `SIGPAC_CACHE_DAYS`, `TOKEN_MAX_IDLE_DAYS`, `TRUST_PROXY`, `DB_SNAPSHOT`, `DB_SNAPSHOT_HOUR`.
+Variables de entorno: `DATA_DIR`, `TILE_DIR`, `TILE_REGION` (zona servida a zoom ≥ 9), `CATASTRO_WMS`, `CATASTRO_LAYERS`, `SIGPAC_API`, `SIGPAC_CACHE_DAYS`, `TOKEN_MAX_IDLE_DAYS`, `TRUST_PROXY`, `DB_SNAPSHOT`, `DB_SNAPSHOT_HOUR`.
 
 ## Ideas para más adelante
 
@@ -88,4 +92,4 @@ Variables de entorno: `DATA_DIR`, `TILE_DIR`, `TILE_REGION` (zona servida a zoom
 
 ## Atribuciones
 
-Recintos: SIGPAC · Fondo Español de Garantía Agraria (FEGA), CC BY 4.0. Foto aérea y mapa base: PNOA y mapa base © Instituto Geográfico Nacional, CC BY 4.0. Mapa: [Leaflet](https://leafletjs.com) (BSD-2).
+Recintos: SIGPAC · Fondo Español de Garantía Agraria (FEGA), CC BY 4.0. Parcelas: © Dirección General del Catastro. Foto aérea y mapa base: PNOA y mapa base © Instituto Geográfico Nacional, CC BY 4.0. Mapa: [Leaflet](https://leafletjs.com) (BSD-2).

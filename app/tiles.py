@@ -4,9 +4,11 @@ Pasar las teselas por la Pi hace que sean del mismo origen que la app, lo que
 permite guardarlas en el móvil para usarlas sin cobertura, y reduce peticiones
 repetidas al IGN.
 """
+import io
 import math
 import os
 import threading
+import time
 
 import requests
 
@@ -26,6 +28,13 @@ LAYERS = {
                "&Format=image/png&layer=IGNBaseTodo&style=default"
                "&tilematrixset=GoogleMapsCompatible&TileMatrix={z}&TileRow={y}&TileCol={x}",
         "ext": "png", "mime": "image/png", "maxz": 18,
+    },
+    # Parcelas del Catastro (WMS de la Dirección General del Catastro). Se pide
+    # cada tesela como un GetMap de 256x256 y se guarda 30 días, porque cambia.
+    "catastro": {
+        "wms": os.environ.get("CATASTRO_WMS", "https://ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx"),
+        "layers": os.environ.get("CATASTRO_LAYERS", "Catastro"),
+        "ext": "png", "mime": "image/png", "maxz": 19, "minz": 15, "ttl_days": 30,
     },
 }
 
@@ -64,33 +73,71 @@ def _allowed(z, x, y):
     return not (e < REGION[0] or w > REGION[2] or n < REGION[1] or s > REGION[3])
 
 
+def _wms_url(cfg, z, x, y):
+    w, s, e, n = _tile_bounds(z, x, y)
+    # WMS 1.1.1 con EPSG:4326 (lon, lat). A estos zooms la diferencia con la
+    # proyección del mapa dentro de una tesela es inapreciable.
+    return (f"{cfg['wms']}?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&SRS=EPSG:4326"
+            f"&BBOX={w:.8f},{s:.8f},{e:.8f},{n:.8f}&WIDTH=256&HEIGHT=256"
+            f"&LAYERS={cfg['layers']}&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE")
+
+
+def _transparente(data):
+    """Si el PNG llega con fondo blanco opaco, vuelve transparente el blanco."""
+    try:
+        from PIL import Image, ImageChops
+        img = Image.open(io.BytesIO(data)).convert("RGBA")
+        r, g, b, a = img.split()
+        casi_blanco = [c.point(lambda v: 255 if v > 245 else 0) for c in (r, g, b)]
+        blanco = ImageChops.multiply(ImageChops.multiply(casi_blanco[0], casi_blanco[1]), casi_blanco[2])
+        img.putalpha(ImageChops.subtract(a, blanco))
+        out = io.BytesIO()
+        img.save(out, "PNG", optimize=True)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return data
+
+
+def _fresh(path, cfg):
+    if not os.path.exists(path):
+        return False
+    ttl = cfg.get("ttl_days")
+    return not ttl or time.time() - os.path.getmtime(path) < ttl * 86400
+
+
 def get_tile(layer, z, x, y):
     cfg = LAYERS.get(layer)
     if not cfg:
         raise TileError(404, "Capa desconocida")
-    if z < 0 or z > cfg["maxz"] or not (0 <= x < 2 ** z and 0 <= y < 2 ** z):
+    if z < cfg.get("minz", 0) or z > cfg["maxz"] or not (0 <= x < 2 ** z and 0 <= y < 2 ** z):
         raise TileError(404, "Tesela fuera de rango")
     if not _allowed(z, x, y):
         raise TileError(404, "Fuera de la zona configurada")
     path = os.path.join(TILE_DIR, layer, str(z), str(x), f"{y}.{cfg['ext']}")
-    if os.path.exists(path):
+    if _fresh(path, cfg):
         return path, cfg["mime"]
     with _guard:
         lock = _locks.setdefault(path, threading.Lock())
     with lock:
-        if os.path.exists(path):
+        if _fresh(path, cfg):
             return path, cfg["mime"]
+        url = _wms_url(cfg, z, x, y) if "wms" in cfg else cfg["url"].format(z=z, x=x, y=y)
         try:
-            r = _session.get(cfg["url"].format(z=z, x=x, y=y), timeout=20)
+            r = _session.get(url, timeout=20)
         except requests.RequestException as e:
-            raise TileError(502, f"IGN no responde: {e}") from e
+            if os.path.exists(path):      # mejor una copia vieja que nada
+                return path, cfg["mime"]
+            raise TileError(502, f"El servidor de mapas no responde: {e}") from e
         ctype = r.headers.get("Content-Type", "")
         if r.status_code != 200 or not ctype.startswith("image/"):
+            if os.path.exists(path):
+                return path, cfg["mime"]
             raise TileError(502 if r.status_code >= 500 else 404, "Tesela no disponible")
+        data = _transparente(r.content) if "wms" in cfg else r.content
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "wb") as fh:
-            fh.write(r.content)
+            fh.write(data)
         os.replace(tmp, path)
     with _guard:
         _locks.pop(path, None)

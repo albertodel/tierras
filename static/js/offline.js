@@ -60,7 +60,7 @@ function trocear([w, s, e, n]) {
   return out;
 }
 
-export async function descargar(plan, nombre, { onProgress, signal }) {
+export async function descargar(plan, nombre, { onProgress, signal, catastro = false }) {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   const cache = await caches.open(TILE_CACHE);
   const tareas = [
@@ -80,7 +80,9 @@ export async function descargar(plan, nombre, { onProgress, signal }) {
           await store.guardarRecintos(fc.features);
         } else {
           // Las dos capas: foto aérea y mapa
-          for (const capa of ['foto', 'mapa']) {
+          const z = Number(tarea.t.split('/')[0]);
+          const capasT = ['foto', 'mapa', ...(catastro && z >= 15 ? ['catastro'] : [])];
+          for (const capa of capasT) {
             const url = `/tiles/${capa}/${tarea.t}`;
             if (await cache.match(url)) continue;
             const r = await fetch(url, { signal });

@@ -3,7 +3,9 @@ import * as accounts from './accounts.js';
 import * as a11y from './a11y.js';
 import { api, ApiError, OfflineError, setUnauthorizedHandler } from './api.js';
 import * as mapa from './map.js';
+import * as geo from './geo.js';
 import * as offline from './offline.js';
+import * as impresion from './print.js';
 import * as store from './store.js';
 import {
   colorFor, el, fmtFecha, fmtHa, fmtMes, icon, initials, parcelaRef, refLabel, toast, today,
@@ -147,7 +149,8 @@ async function entrarEnApp(acc) {
   $('#avatar-btn').setAttribute('aria-label', `Cuenta de ${acc.display_name} y ajustes`);
   cargarConfig();
   if (!mapaIniciado) {
-    mapa.init({ onSelectFeature: abrirRecinto, setHint: (t) => { $('#map-hint').textContent = t; } });
+    mapa.init({ onSelectFeature: abrirRecinto, onLongPress: abrirPunto, setHint: (t) => { $('#map-hint').textContent = t; } });
+    pintarBotonCapas();
     mapaIniciado = true;
   }
   mostrarVista(vistaActual);
@@ -267,12 +270,41 @@ function nombreTierra(key) {
 // ============================================================================
 
 let sheetFeature = null;
+let sheetPunto = null;
 
-function abrirRecinto(feature) {
+function abrirRecinto(feature, _mia, latlng) {
   if (mapa.midiendo()) return;
   sheetFeature = feature;
+  sheetPunto = latlng || null;
   mapa.resaltar([feature], { zoom: false });
   renderSheet();
+}
+
+// Coordenadas de un punto con botones de copiar y cómo llegar.
+function bloquePunto(lat, lng, { titulo = 'Punto tocado' } = {}) {
+  const c = geo.textoCoordenadas(lat, lng);
+  return el('div', { class: 'punto' },
+    el('p', { class: 'muted', style: 'margin:0.5rem 0 0.2rem' }, el('strong', { text: `${titulo}: ` }), c.decimal),
+    el('p', { class: 'muted', style: 'margin:0 0 0.4rem', text: c.utm }),
+    el('div', { class: 'btn-row', style: 'margin-top:0.3rem' },
+      el('button', { class: 'btn', type: 'button', text: 'Cómo llegar', onclick: () => comoLlegar(lat, lng) }),
+      el('button', { class: 'btn', type: 'button', text: 'Copiar coordenadas', onclick: async () => {
+        toast(await geo.copiar(`${c.decimal} (${c.utm})`) ? 'Coordenadas copiadas.' : 'No se han podido copiar.');
+      } })));
+}
+
+function comoLlegar(lat, lng) {
+  window.open(geo.urlComoLlegar(lat, lng), '_blank', 'noopener');
+}
+
+function abrirPunto(latlng) {
+  sheetFeature = null;
+  sheetPunto = null;
+  mapa.limpiarResaltado();
+  $('#sheet-body').replaceChildren(
+    el('h2', { id: 'sheet-title', text: 'Punto en el mapa' }),
+    bloquePunto(latlng.lat, latlng.lng, { titulo: 'Coordenadas' }));
+  $('#sheet').hidden = false;
 }
 
 function refrescarSheet() {
@@ -320,6 +352,7 @@ function renderSheet() {
           : null),
     );
   }
+  if (sheetPunto) body.append(bloquePunto(sheetPunto.lat, sheetPunto.lng));
   $('#sheet').hidden = false;
 }
 
@@ -555,10 +588,32 @@ $('#btn-gps').addEventListener('click', () => {
   $('#btn-gps').setAttribute('aria-pressed', String(on));
   if (mapa.midiendo()) setTimeout(() => mapa.iniciarMedicion(modoMedir, pintarMedir), 1500);
 });
-$('#btn-capa').addEventListener('click', () => {
-  const siguiente = mapa.toggleBase();
-  $('#capa-label').textContent = siguiente === 'foto' ? 'Foto' : 'Mapa';
-});
+$('#btn-capa').addEventListener('click', dialogoCapas);
+
+function pintarBotonCapas() {
+  $('#capa-label').textContent = 'Capas';
+}
+
+function dialogoCapas() {
+  const capas = mapa.getCapas();
+  const base = el('div', { class: 'seg', role: 'group', 'aria-label': 'Fondo del mapa' },
+    [['foto', 'Foto aérea'], ['mapa', 'Mapa']].map(([v, t]) => el('button', {
+      class: 'btn', type: 'button', text: t, 'aria-pressed': String(capas.base === v),
+      onclick: () => { mapa.setCapas({ base: v }); dialogoCapas(); },
+    })));
+  const check = (clave, texto, ayuda) => {
+    const input = el('input', { type: 'checkbox', checked: capas[clave] });
+    input.addEventListener('change', () => mapa.setCapas({ [clave]: input.checked }));
+    return [el('label', { class: 'check' }, input, el('span', { text: texto })), ayuda ? el('p', { class: 'muted', style: 'margin:-0.3rem 0 0.6rem 2rem', text: ayuda }) : null];
+  };
+  abrirDialogo('Capas del mapa',
+    el('h3', { text: 'Fondo' }), base,
+    el('h3', { text: 'Encima' }),
+    ...check('recintos', 'Recintos SIGPAC (bordes amarillos)'),
+    ...check('catastro', 'Parcelas del Catastro', 'Se ven al acercar mucho el mapa. Sirve para comparar lindes con SIGPAC.'),
+    el('p', { class: 'muted', style: 'margin-top:1rem', text: 'Consejo: mantén pulsado el dedo en cualquier punto del mapa para ver sus coordenadas y cómo llegar.' }),
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-primary', type: 'button', text: 'Hecho', onclick: cerrarDialogo })));
+}
 
 // ============================================================================
 // Mis tierras
@@ -638,11 +693,55 @@ function abrirTierra(ref) {
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: g.recintos[0].key }) }),
       el('button', { class: 'btn', type: 'button', text: 'Ver en el mapa', onclick: () => { cerrarDialogo(); mostrarVista('mapa'); setTimeout(() => mapa.verParcelas(g.recintos), 80); } })),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cómo llegar', onclick: () => {
+        const mayor = g.recintos.reduce((a, b) => ((b.ha || 0) > (a.ha || 0) ? b : a));
+        const p = geo.puntoInterior(mayor.geom);
+        comoLlegar(p.lat, p.lng);
+      } }),
+      el('button', { class: 'btn', type: 'button', text: 'Imprimir o PDF', onclick: () => dialogoImprimir(g) })),
     el('h3', { text: `Notas (${notas.length})`, style: 'margin-top:1.25rem' }),
     notas.length ? el('div', {}, notas.map(tarjetaNota)) : el('p', { class: 'muted', text: 'Sin notas todavía.' }),
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre o titular', onclick: () => editarTierra(g) }),
       el('button', { class: 'btn btn-danger', type: 'button', text: 'Ya no es mía', onclick: () => quitarTierra(g) })));
+}
+
+function dialogoImprimir(g) {
+  const conNotas = el('input', { type: 'checkbox', checked: true });
+  const estado = el('p', { role: 'status', class: 'muted' });
+  const btn = el('button', { class: 'btn btn-primary', type: 'button', text: 'Imprimir' });
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    estado.textContent = 'Preparando el plano…';
+    const features = g.recintos.map((r) => ({ type: 'Feature', properties: r.props, geometry: r.geom }));
+    const etiquetas = g.recintos.length > 1 ? g.recintos.map((r) => ({ ...geo.puntoInterior(r.geom), texto: String(r.props.recinto) })) : [];
+    const imagen = await impresion.dibujarPlano(features, etiquetas);
+    const notas = conNotas.checked
+      ? store.notasVisibles().filter((n) => g.keys.has(n.parcela_key)).map((n) => ({ fecha: fmtFecha(n.fecha), autor: n.author_name, texto: n.texto }))
+      : [];
+    const p = g.props;
+    cerrarDialogo();
+    await impresion.imprimir({
+      titulo: nombreGrupo(g),
+      subtitulo: `${g.pueblo} · ${refLabel(p)}`,
+      datos: [
+        ['Superficie', fmtHa(g.ha)],
+        ['Titular', g.titular || '—'],
+        ['Referencia SIGPAC', `${p.provincia}:${p.municipio}:${p.agregado}:${p.zona}:${p.poligono}:${p.parcela}`],
+        ['Recintos', g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ')],
+        ['Punto de acceso', geo.textoCoordenadas(...Object.values(geo.puntoInterior(g.recintos[0].geom))).decimal],
+      ],
+      imagen,
+      notas,
+    });
+  });
+  abrirDialogo('Imprimir o guardar en PDF',
+    el('p', { text: 'Se prepara una hoja con el plano de la tierra sobre la foto aérea y sus datos. En la ventana de imprimir puedes elegir la impresora o «Guardar como PDF».' }),
+    el('label', { class: 'check' }, conNotas, el('span', { text: 'Incluir las notas de esta tierra' })),
+    estado,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: () => abrirTierra(g.ref) }), btn));
 }
 
 function editarTierra(g) {
@@ -902,6 +1001,7 @@ async function dialogoOffline() {
     btnCancelar.hidden = false; progreso.hidden = false;
     const res = await offline.descargar(plan, nombre, {
       signal: ctrl.signal,
+      catastro: mapa.getCapas().catastro,
       onProgress: (h, t) => { progreso.value = Math.round((h / t) * 100); estado.textContent = `Descargando… ${progreso.value} %`; },
     });
     btnMias.disabled = btnZona.disabled = false;

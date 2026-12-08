@@ -13,7 +13,11 @@ page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`console: ${m.text()}`); });
 
 // Vista inicial cerca de los recintos simulados y con zoom alto
-await page.addInitScript(() => localStorage.setItem('tierras.vista', JSON.stringify({ c: [41.8005, -3.4995], z: 16 })));
+await page.addInitScript(() => {
+  localStorage.setItem('tierras.vista', JSON.stringify({ c: [41.8005, -3.4995], z: 16 }));
+  window.open = (u) => { window.__abierto = u; return null; };
+  window.print = () => { window.__impreso = document.getElementById('print-area')?.textContent || ''; };
+});
 await page.goto(BASE);
 
 // 1. Configuración inicial
@@ -155,6 +159,39 @@ await page.click('#medir-panel >> text=Deshacer punto');
 ok((await page.textContent('#medir-panel')).includes('faltan'), 'deshacer punto');
 await page.click('#medir-panel >> text=Terminar');
 ok(await page.isHidden('#medir-panel'), 'termina la medición');
+
+// 9c. Coordenadas, cómo llegar y mantener pulsado
+await page.evaluate(() => window.__map.fire('contextmenu', { latlng: { lat: 41.8, lng: -3.5 } }));
+await page.waitForSelector('#sheet:not([hidden])');
+const hoja = await page.textContent('#sheet');
+const m = hoja.match(/UTM 30N: X ([\d.]+) · Y ([\d.]+)/);
+const X = Number(m?.[1].replaceAll('.', '')); const Y = Number(m?.[2].replaceAll('.', ''));
+ok(hoja.includes('41.800000, -3.500000') && X > 458000 && X < 459000 && Y > 4627000 && Y < 4629000, `coordenadas y UTM (X ${X}, Y ${Y})`);
+await page.click('#sheet >> text=Cómo llegar');
+ok((await page.evaluate(() => window.__abierto)).includes('destination=41.800000,-3.500000'), 'cómo llegar abre Google Maps');
+await page.screenshot({ path: `${SHOTS}/14-punto.png` });
+await page.click('#sheet .sheet-close');
+
+// 9d. Capas
+await page.click('#btn-capa');
+await page.click('dialog >> text=Parcelas del Catastro');
+ok(await page.evaluate(() => JSON.parse(localStorage.getItem('tierras.capas')).catastro === true), 'activa la capa de catastro');
+await page.screenshot({ path: `${SHOTS}/15-capas.png` });
+await page.click('dialog >> text=Hecho');
+
+// 9e. Imprimir
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content .list-item');
+await page.click('dialog >> text=Imprimir o PDF');
+await page.click('dialog >> button:has-text("Imprimir")');
+await page.waitForFunction(() => window.__impreso, null, { timeout: 15000 });
+const impreso = await page.evaluate(() => window.__impreso);
+ok(impreso.includes('La Hoya') && impreso.includes('Sembrado trigo') && impreso.includes('Superficie'), 'hoja de impresión con plano, datos y notas');
+ok(await page.evaluate(() => document.querySelector('#print-area img').src.startsWith('data:image/jpeg')), 'plano dibujado como imagen');
+await page.emulateMedia({ media: 'print' });
+await page.screenshot({ path: `${SHOTS}/16-impresion.png`, fullPage: true });
+await page.emulateMedia({ media: 'screen' });
+await page.click('.tab[data-view=mapa]');
 
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });

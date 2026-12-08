@@ -43,6 +43,13 @@ def fake_get(url, params=None, timeout=None):
     params = params or {}
     if "ign.es" in url:
         return FakeResp(None, ctype="image/jpeg", content=b"\xff\xd8fakejpeg")
+    if "catastro" in url:
+        import io
+        from PIL import Image
+        img = Image.new("RGB", (256, 256), (255, 255, 255))
+        img.putpixel((10, 10), (200, 0, 0))
+        buf = io.BytesIO(); img.save(buf, "PNG")
+        return FakeResp(None, ctype="image/png", content=buf.getvalue())
     feats = FAKE
     if "bbox" in params:
         minx, miny, maxx, maxy = map(float, params["bbox"].split(","))
@@ -214,3 +221,13 @@ def test_busqueda_si_la_api_ignora_filtros(client, monkeypatch):
     monkeypatch.setattr(sigpac._session, "get", ignora)
     r = client.get("/api/sigpac/buscar?pueblo=huerta-de-rey&poligono=5&parcela=12", headers=auth(token))
     assert r.status_code == 502 and "filtro" in r.json["message"]
+
+
+def test_catastro_transparente(client):
+    import io
+    from PIL import Image
+    assert client.get("/tiles/catastro/14/8033/6062").status_code == 404   # zoom < 15
+    r = client.get("/tiles/catastro/16/32132/24250")
+    assert r.status_code == 200 and r.mimetype == "image/png"
+    img = Image.open(io.BytesIO(r.data))
+    assert img.mode == "RGBA" and img.getpixel((0, 0))[3] == 0 and img.getpixel((10, 10))[3] == 255
