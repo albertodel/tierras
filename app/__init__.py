@@ -9,7 +9,7 @@ from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 from . import auth, db, sigpac, tiles
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000

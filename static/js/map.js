@@ -17,6 +17,7 @@ let misLayer;
 let resaltadoLayer;
 let gpsLayer = null;
 let gpsWatch = null;
+let ultimaPos = null;
 const cargados = new Map();          // key -> layer de recinto
 let onSelect = () => {};
 let hint = () => {};
@@ -49,6 +50,7 @@ export function init({ onSelectFeature, setHint }) {
     cargarRecintos();
   }, 350));
   map.on('zoomend', actualizarEtiquetas);
+  map.on('click', (ev) => { if (medicion) añadirPunto(ev.latlng); });
   store.events.addEventListener('change', () => pintarMias());
   pintarMias();
   cargarRecintos();
@@ -139,7 +141,7 @@ function añadirRecintos(features) {
   for (const f of features) {
     if (cargados.has(f.id)) continue;
     const layer = L.geoJSON(f, { style: estiloRecinto, interactive: true, bubblingMouseEvents: false });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); onSelect(f, false); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(f, false); });
     layer.addTo(recintosLayer);
     cargados.set(f.id, { layer, f });
   }
@@ -172,7 +174,7 @@ function pintarMias() {
       style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
       bubblingMouseEvents: false,
     });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); onSelect(feature, true); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(feature, true); });
     const label = el('span', { text: p.nombre || `${p.props.poligono}/${p.props.parcela}` });
     layer.bindTooltip(label, { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
     layer.addTo(misLayer);
@@ -212,6 +214,7 @@ export function toggleGPS(onError) {
   if (gpsWatch !== null) {
     navigator.geolocation.clearWatch(gpsWatch);
     gpsWatch = null;
+    ultimaPos = null;
     if (gpsLayer) { map.removeLayer(gpsLayer); gpsLayer = null; }
     return false;
   }
@@ -222,6 +225,7 @@ export function toggleGPS(onError) {
   let primera = true;
   gpsWatch = navigator.geolocation.watchPosition((pos) => {
     const ll = [pos.coords.latitude, pos.coords.longitude];
+    ultimaPos = { lat: ll[0], lng: ll[1], acc: pos.coords.accuracy };
     if (!gpsLayer) {
       gpsLayer = L.layerGroup([
         L.circle(ll, { radius: pos.coords.accuracy, color: '#1a73e8', weight: 1, fillOpacity: 0.12, interactive: false }),
@@ -237,4 +241,96 @@ export function toggleGPS(onError) {
     toggleGPS(() => {});
   }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
   return true;
+}
+
+// ---- Medir distancias y superficies ----
+let medicion = null;   // { modo: 'distancia'|'superficie', puntos: [], capa, onCambio }
+
+export const midiendo = () => !!medicion;
+
+export function iniciarMedicion(modo, onCambio) {
+  if (!medicion) {
+    medicion = { modo, puntos: [], capa: L.layerGroup().addTo(map), onCambio };
+    map.doubleClickZoom.disable();
+    map.getContainer().classList.add('midiendo');
+  }
+  medicion.modo = modo;
+  medicion.onCambio = onCambio;
+  dibujarMedicion();
+}
+
+export function terminarMedicion() {
+  if (!medicion) return;
+  map.removeLayer(medicion.capa);
+  medicion = null;
+  map.doubleClickZoom.enable();
+  map.getContainer().classList.remove('midiendo');
+}
+
+export function deshacerPunto() {
+  if (!medicion) return;
+  medicion.puntos.pop();
+  dibujarMedicion();
+}
+
+export function borrarMedicion() {
+  if (!medicion) return;
+  medicion.puntos = [];
+  dibujarMedicion();
+}
+
+// Añade la posición del GPS como punto (para medir recorriendo la linde).
+export function puntoGPS() {
+  if (!ultimaPos) return null;
+  añadirPunto(L.latLng(ultimaPos.lat, ultimaPos.lng));
+  return ultimaPos.acc;
+}
+
+function añadirPunto(latlng) {
+  medicion.puntos.push(latlng);
+  dibujarMedicion();
+}
+
+function distanciaTotal(puntos, cerrar) {
+  let d = 0;
+  for (let i = 1; i < puntos.length; i++) d += map.distance(puntos[i - 1], puntos[i]);
+  if (cerrar && puntos.length > 2) d += map.distance(puntos[puntos.length - 1], puntos[0]);
+  return d;
+}
+
+// Superficie sobre la esfera (exceso esférico); de sobra precisa para tierras.
+function superficieM2(puntos) {
+  if (puntos.length < 3) return 0;
+  const R = 6378137;
+  const rad = Math.PI / 180;
+  let s = 0;
+  for (let i = 0; i < puntos.length; i++) {
+    const a = puntos[i];
+    const b = puntos[(i + 1) % puntos.length];
+    s += (b.lng - a.lng) * rad * (2 + Math.sin(a.lat * rad) + Math.sin(b.lat * rad));
+  }
+  return Math.abs((s * R * R) / 2);
+}
+
+function dibujarMedicion() {
+  const { modo, puntos, capa } = medicion;
+  capa.clearLayers();
+  const estilo = { color: '#ff3d00', weight: 4, dashArray: '10 6', interactive: false };
+  if (puntos.length > 1) {
+    if (modo === 'superficie' && puntos.length > 2) {
+      L.polygon(puntos, { ...estilo, fillColor: '#ff3d00', fillOpacity: 0.15 }).addTo(capa);
+    } else {
+      L.polyline(puntos, estilo).addTo(capa);
+    }
+  }
+  for (const p of puntos) {
+    L.circleMarker(p, { radius: 7, color: '#ffffff', weight: 3, fillColor: '#ff3d00', fillOpacity: 1, interactive: false }).addTo(capa);
+  }
+  const cerrar = modo === 'superficie';
+  medicion.onCambio?.({
+    modo, puntos: puntos.length,
+    distancia: distanciaTotal(puntos, cerrar),
+    superficie: cerrar ? superficieM2(puntos) : 0,
+    gps: !!ultimaPos,
+  });
 }

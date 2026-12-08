@@ -26,7 +26,15 @@
       const m = chain({
         attributionControl: { setPrefix() {} },
         on(ev, fn) { (handlers[ev] ||= []).push(fn); return m; },
-        fire(ev) { (handlers[ev] || []).forEach((f) => f()); },
+        fire(ev, data) { (handlers[ev] || []).forEach((f) => f(data || {})); },
+        doubleClickZoom: { disable() {}, enable() {} },
+        getContainer: () => document.getElementById(id),
+        distance(a, b) {
+          const R = 6371000; const r = Math.PI / 180;
+          const dLat = (b.lat - a.lat) * r; const dLng = (b.lng - a.lng) * r;
+          const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        },
         getZoom: () => zoom, getCenter: () => center,
         getBounds: () => bounds(center.lng - 0.01, center.lat - 0.006, center.lng + 0.01, center.lat + 0.006),
         setView(ll, z) { center = { lat: ll[0], lng: ll[1] }; zoom = z; m.fire('moveend'); m.fire('zoomend'); return m; },
@@ -54,6 +62,10 @@
       return l;
     },
     circle: () => chain({ setLatLng() {}, setRadius() {} }),
+    polyline: () => chain({ addTo(g) { g._add?.(this); return this; } }),
+    polygon: () => chain({ addTo(g) { g._add?.(this); return this; } }),
+    circleMarker: () => chain({ addTo(g) { g._add?.(this); return this; } }),
+    latLng: (lat, lng) => ({ lat, lng }),
     marker: () => chain({ setLatLng() {} }),
     divIcon: () => ({}),
     DomEvent: { stopPropagation() {} },

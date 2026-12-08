@@ -180,7 +180,7 @@ function mostrarVista(nombre) {
   document.querySelectorAll('.tab').forEach((t) => {
     if (t.dataset.view === nombre) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   });
-  if (nombre === 'mapa') setTimeout(() => mapa.invalidate(), 50); else cerrarSheet();
+  if (nombre === 'mapa') setTimeout(() => mapa.invalidate(), 50); else { cerrarSheet(); if (mapaIniciado && mapa.midiendo()) cerrarMedir(); }
 }
 
 // ---- Estado de sincronización ----
@@ -269,6 +269,7 @@ function nombreTierra(key) {
 let sheetFeature = null;
 
 function abrirRecinto(feature) {
+  if (mapa.midiendo()) return;
   sheetFeature = feature;
   mapa.resaltar([feature], { zoom: false });
   renderSheet();
@@ -496,10 +497,63 @@ async function irAPueblo(id, error) {
   }
 }
 
+// ---- Medir ----
+const nf0 = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 0 });
+const nf2 = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtDist = (m) => (m < 1000 ? `${nf0.format(m)} m` : `${nf2.format(m / 1000)} km`);
+let modoMedir = 'distancia';
+
+$('#btn-medir').addEventListener('click', () => {
+  if (mapa.midiendo()) return cerrarMedir();
+  cerrarSheet();
+  $('#btn-medir').setAttribute('aria-pressed', 'true');
+  $('#medir-panel').hidden = false;
+  mapa.iniciarMedicion(modoMedir, pintarMedir);
+});
+
+function cerrarMedir() {
+  mapa.terminarMedicion();
+  $('#medir-panel').hidden = true;
+  $('#btn-medir').setAttribute('aria-pressed', 'false');
+}
+
+function pintarMedir(r) {
+  const panel = $('#medir-panel');
+  const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Qué medir' },
+    [['distancia', 'Distancia'], ['superficie', 'Superficie']].map(([m, t]) => el('button', {
+      class: 'btn', type: 'button', text: t, 'aria-pressed': String(modoMedir === m),
+      onclick: () => { modoMedir = m; mapa.iniciarMedicion(m, pintarMedir); },
+    })));
+  let resultado;
+  if (r.modo === 'distancia') {
+    resultado = r.puntos < 2
+      ? el('p', { class: 'muted', text: r.puntos ? 'Toca el siguiente punto.' : 'Toca el mapa para poner el primer punto.' })
+      : el('p', { class: 'resultado', text: fmtDist(r.distancia) });
+  } else {
+    resultado = r.puntos < 3
+      ? el('p', { class: 'muted', text: `Toca las esquinas de la zona (faltan ${3 - r.puntos} como mínimo).` })
+      : el('p', { class: 'resultado' }, `${fmtHa(r.superficie / 10000)}`,
+        el('small', { text: `${nf0.format(r.superficie)} m² · perímetro ${fmtDist(r.distancia)}` }));
+  }
+  panel.replaceChildren(
+    seg,
+    el('div', { 'aria-live': 'polite' }, resultado),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Deshacer punto', disabled: !r.puntos, onclick: mapa.deshacerPunto }),
+      el('button', { class: 'btn', type: 'button', text: 'Empezar de nuevo', disabled: !r.puntos, onclick: mapa.borrarMedicion }),
+      r.gps ? el('button', { class: 'btn', type: 'button', text: 'Punto donde estoy', onclick: () => {
+        const acc = mapa.puntoGPS();
+        if (acc > 15) toast(`Punto añadido (precisión del GPS: ±${Math.round(acc)} m).`);
+      } }) : null,
+      el('button', { class: 'btn btn-primary', type: 'button', text: 'Terminar', onclick: cerrarMedir })),
+    r.gps || r.puntos ? null : el('p', { class: 'muted', style: 'margin:0.6rem 0 0', text: 'Consejo: con «Dónde estoy» activado puedes poner puntos caminando por la linde.' }));
+}
+
 // ---- GPS y capa ----
 $('#btn-gps').addEventListener('click', () => {
   const on = mapa.toggleGPS((msg) => { toast(msg, { error: true }); $('#btn-gps').setAttribute('aria-pressed', 'false'); });
   $('#btn-gps').setAttribute('aria-pressed', String(on));
+  if (mapa.midiendo()) setTimeout(() => mapa.iniciarMedicion(modoMedir, pintarMedir), 1500);
 });
 $('#btn-capa').addEventListener('click', () => {
   const siguiente = mapa.toggleBase();

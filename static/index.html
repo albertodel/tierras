@@ -65,6 +65,10 @@
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
             <span>Dónde estoy</span>
           </button>
+          <button class="fab" id="btn-medir" type="button" aria-pressed="false" aria-label="Medir distancias y superficies">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/></svg>
+            <span>Medir</span>
+          </button>
           <button class="fab" id="btn-capa" type="button" aria-label="Cambiar entre foto aérea y mapa">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
             <span id="capa-label">Mapa</span>
@@ -108,6 +112,9 @@
     <button class="sheet-close icon-btn" type="button" aria-label="Cerrar">✕</button>
     <div id="sheet-body"></div>
   </div>
+
+  <!-- Panel de medir -->
+  <div id="medir-panel" class="sheet medir" role="region" aria-label="Medir" hidden></div>
 
   <!-- Diálogo genérico -->
   <dialog id="dialog" aria-labelledby="dialog-title">

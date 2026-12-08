@@ -138,6 +138,24 @@ await page.waitForSelector('#sheet:not([hidden])');
 ok((await page.textContent('#sheet')).includes('Brazacorta'), 'búsqueda por polígono y parcela');
 await page.screenshot({ path: `${SHOTS}/11-busqueda.png` });
 
+// 9b. Medir: cuadrado de 0,001° x 0,001° a 41,8° N ≈ 83 m x 111 m ≈ 0,92 ha
+await page.click('#sheet .sheet-close');
+await page.click('#btn-medir');
+await page.waitForSelector('#medir-panel:not([hidden])');
+const pt = (lat, lng) => page.evaluate(([a, b]) => window.__map.fire('click', { latlng: { lat: a, lng: b } }), [lat, lng]);
+await pt(41.8, -3.5); await pt(41.8, -3.499);
+ok(/^8[23] m$/.test((await page.textContent('#medir-panel .resultado')).trim()), 'mide la distancia (≈83 m)');
+await page.click('#medir-panel >> text=Superficie');
+await pt(41.801, -3.499); await pt(41.801, -3.5);
+const sup = await page.textContent('#medir-panel .resultado');
+ok(sup.startsWith('0,92 ha'), `mide la superficie (${sup.trim()})`);
+await page.screenshot({ path: `${SHOTS}/13-medir.png` });
+await page.click('#medir-panel >> text=Deshacer punto');
+await page.click('#medir-panel >> text=Deshacer punto');
+ok((await page.textContent('#medir-panel')).includes('faltan'), 'deshacer punto');
+await page.click('#medir-panel >> text=Terminar');
+ok(await page.isHidden('#medir-panel'), 'termina la medición');
+
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });
 await page.click('.tab[data-view=tierras]');
