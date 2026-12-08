@@ -66,7 +66,22 @@ function bboxActual() {
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 }
 
+// Los recintos se piden por celdas de 0,01° (~1 km), las mismas que guarda la Pi en
+// caché. Solo se piden las celdas que faltan, así mover el mapa no vuelve a
+// descargar lo que ya está dibujado y da igual lo ancha que sea la pantalla.
+const CELDA = 0.01;
+const MAX_CELDAS = 80;
+const celdasPedidas = new Set();
 let cargaId = 0;
+
+function celdasDe([w, s, e, n]) {
+  const out = [];
+  for (let ix = Math.floor(w / CELDA); ix <= Math.floor(e / CELDA); ix++) {
+    for (let iy = Math.floor(s / CELDA); iy <= Math.floor(n / CELDA); iy++) out.push([ix, iy]);
+  }
+  return out;
+}
+
 async function cargarRecintos() {
   if (map.getZoom() < MIN_ZOOM_RECINTOS) {
     recintosLayer.clearLayers();
@@ -76,22 +91,43 @@ async function cargarRecintos() {
   }
   const id = ++cargaId;
   const bbox = bboxActual();
+  const celdas = celdasDe(bbox);
+  if (celdas.length > MAX_CELDAS) { hint('Acerca un poco más el mapa para ver los recintos'); return; }
   // Primero lo que ya hay en el móvil (funciona sin conexión).
   const locales = await store.recintosLocales(bbox);
   if (id !== cargaId) return;
   añadirRecintos(locales);
+  // Primero las celdas del centro de la pantalla.
+  const c = map.getCenter();
+  const faltan = celdas.filter(([ix, iy]) => !celdasPedidas.has(`${ix}:${iy}`))
+    .sort((a, b) => Math.hypot((a[0] + 0.5) * CELDA - c.lng, (a[1] + 0.5) * CELDA - c.lat)
+      - Math.hypot((b[0] + 0.5) * CELDA - c.lng, (b[1] + 0.5) * CELDA - c.lat));
+  if (!faltan.length) { hint(''); podar(); return; }
   hint(locales.length ? '' : 'Cargando recintos…');
-  try {
-    const fc = await api(`/api/sigpac/recintos?bbox=${bbox.map((v) => v.toFixed(5)).join(',')}`);
-    if (id !== cargaId) return;
-    await store.guardarRecintos(fc.features);
-    añadirRecintos(fc.features);
-    hint(fc.incompleto ? 'Algunos recintos no se han podido cargar' : '');
-  } catch (e) {
-    if (id !== cargaId) return;
-    if (e instanceof OfflineError) hint(locales.length ? '' : 'Sin conexión: esta zona no está descargada');
-    else hint(e.message);
-  }
+  let errores = 0; let sinConexion = false; let ultimoError = '';
+  let i = 0;
+  const worker = async () => {
+    while (i < faltan.length && id === cargaId) {
+      const [ix, iy] = faltan[i++];
+      const k = `${ix}:${iy}`;
+      // Un pelín hacia dentro, para que la Pi no cuente también las celdas vecinas.
+      const caja = [ix * CELDA + 1e-5, iy * CELDA + 1e-5, (ix + 1) * CELDA - 1e-5, (iy + 1) * CELDA - 1e-5];
+      try {
+        const fc = await api(`/api/sigpac/recintos?bbox=${caja.map((v) => v.toFixed(5)).join(',')}`, { timeout: 60000 });
+        if (!fc.incompleto) celdasPedidas.add(k);
+        await store.guardarRecintos(fc.features);
+        if (id === cargaId) añadirRecintos(fc.features);
+      } catch (e) {
+        errores++;
+        if (e instanceof OfflineError) sinConexion = true; else ultimoError = e.message;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+  if (id !== cargaId) return;
+  if (!errores) hint('');
+  else if (sinConexion) hint(locales.length ? '' : 'Sin conexión: esta zona no está descargada');
+  else hint(`Algunos recintos no se han podido cargar (${ultimoError})`);
   podar();
 }
 

@@ -9,7 +9,7 @@ from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 from . import auth, db, sigpac, tiles
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -292,9 +292,12 @@ def create_app():
             minx, miny, maxx, maxy = (float(v) for v in request.args.get("bbox", "").split(","))
         except ValueError:
             return err("bbox", "Parámetro bbox incorrecto.")
+        if maxx - minx > sigpac.MAX_BBOX_DEG or maxy - miny > sigpac.MAX_BBOX_DEG:
+            return err("zona_grande", "Zona demasiado grande: acerca más el mapa.", 400)
         try:
             return jsonify(sigpac.recintos_bbox(minx, miny, maxx, maxy))
         except sigpac.SigpacError as e:
+            app.logger.warning("SIGPAC recintos %s: %s", request.args.get("bbox"), e)
             return err("sigpac", str(e), 502)
 
     @app.get("/api/sigpac/buscar")
@@ -311,6 +314,7 @@ def create_app():
         try:
             return jsonify(sigpac.buscar(pueblo, poligono, parcela))
         except sigpac.SigpacError as e:
+            app.logger.warning("SIGPAC buscar %s: %s", dict(request.args), e)
             return err("sigpac", str(e), 502)
 
     @app.get("/api/sigpac/pueblo/<pid>")

@@ -121,7 +121,7 @@ def test_recintos_y_busqueda(client):
     assert keys == ["9-174-0-0-5-12-1", "9-174-0-0-5-12-2"]
     ha = r.json["features"][0]["properties"]["ha"]
     assert 0.8 < ha < 1.0  # 0,001° x 0,001° a 41,8° N ≈ 0,92 ha
-    assert client.get("/api/sigpac/recintos?bbox=-4,41,-3,42", headers=auth(token)).status_code == 502
+    assert client.get("/api/sigpac/recintos?bbox=-4,41,-3,42", headers=auth(token)).status_code == 400
     r = client.get("/api/sigpac/buscar?pueblo=huerta-de-rey&poligono=5&parcela=12", headers=auth(token))
     assert len(r.json["features"]) == 2
     r = client.get("/api/sigpac/buscar?pueblo=brazacorta&poligono=1&parcela=7", headers=auth(token))
