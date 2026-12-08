@@ -9,10 +9,11 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="tierras-"))
 
 from test_api import fake_get  # noqa: E402
-from app import create_app, sigpac, tiles  # noqa: E402
+from app import catastro, create_app, sigpac, tiles  # noqa: E402
 
 sigpac._session.get = fake_get
 tiles._session.get = fake_get
+catastro._session.get = fake_get
 app = create_app()
 
 if __name__ == "__main__":

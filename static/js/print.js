@@ -34,7 +34,7 @@ async function cargarTesela(z, x, y) {
 }
 
 // Dibuja el plano y devuelve una imagen (data URL).
-export async function dibujarPlano(features, etiquetas = []) {
+export async function dibujarPlano(features, etiquetas = [], { atribucion = 'Imagen: PNOA © IGN · Recintos: SIGPAC (FEGA)' } = {}) {
   const [w, s, e, n] = caja(features);
   let z = 19;
   while (z > 10 && (px(e, z) - px(w, z) > MAX_W * 0.8 || py(s, z) - py(n, z) > MAX_H * 0.8)) z--;
@@ -104,7 +104,7 @@ export async function dibujarPlano(features, etiquetas = []) {
 
   // Atribución
   ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'right';
-  const atr = 'Imagen: PNOA © IGN · Recintos: SIGPAC (FEGA)';
+  const atr = atribucion;
   const aw = ctx.measureText(atr).width + 12;
   ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(W - aw - 8, H - 26, aw, 20);
   ctx.fillStyle = '#222'; ctx.fillText(atr, W - 14, H - 15);

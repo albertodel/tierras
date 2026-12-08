@@ -7,9 +7,11 @@ import uuid
 
 from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
-from . import auth, db, sigpac, tiles
+import unicodedata
 
-VERSION = "1.0.6"
+from . import auth, catastro, db, sigpac, tiles
+
+VERSION = "1.0.7"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -34,6 +36,12 @@ def _int_or_none(value):
         return int(value)
     except (TypeError, ValueError):
         raise ValueError(value)
+
+
+def _orden(texto):
+    """Clave para ordenar alfabéticamente en español (sin que las tildes vayan al final)."""
+    base = unicodedata.normalize("NFD", texto.lower())
+    return "".join(c for c in base if unicodedata.category(c) != "Mn")
 
 
 def create_app():
@@ -275,6 +283,7 @@ def create_app():
                                     "zona": _int_or_none(p.get("zona"))})
             except (KeyError, TypeError, ValueError):
                 return err("pueblo_invalido", "Revisa los códigos de los pueblos: tienen que ser números.")
+            pueblos.sort(key=lambda p: _orden(p["nombre"]))
             db.set_config("pueblos", pueblos)
         if "titulares" in data:
             titulares = [_str(t, 60) for t in data["titulares"][:30] if _str(t, 60)]
@@ -330,6 +339,23 @@ def create_app():
         if not centro:
             return err("sin_datos", "SIGPAC no devuelve recintos para ese pueblo. Revisa sus códigos.", 404)
         return jsonify(centro)
+
+    # --- Catastro ----------------------------------------------------------------------
+    @app.get("/api/catastro/punto")
+    @auth.login_required
+    def catastro_punto():
+        try:
+            lat = float(request.args.get("lat", ""))
+            lon = float(request.args.get("lon", ""))
+        except ValueError:
+            return err("coordenadas", "Coordenadas incorrectas.")
+        if not (27 <= lat <= 44.5 and -19 <= lon <= 5):
+            return err("fuera", "El punto está fuera de España.")
+        try:
+            return jsonify(catastro.por_punto(lat, lon))
+        except catastro.CatastroError as e:
+            app.logger.warning("Catastro %s,%s: %s", lat, lon, e)
+            return err("catastro", str(e), 404 if "no hay" in str(e).lower() else 502)
 
     # --- Teselas -----------------------------------------------------------------------
     @app.get("/tiles/<layer>/<int:z>/<int:x>/<int:y>")

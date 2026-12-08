@@ -208,6 +208,46 @@ const ajeno = await page.evaluate(() => window.__impreso);
 ok(ajeno.includes('Pol. 1 · Parc. 7') && ajeno.includes('No marcada como tuya') && !ajeno.includes('Notas'), 'imprime desde el mapa un recinto que no es mío');
 await page.click('#sheet .sheet-close');
 
+// 9g. Tocar fuera de un recinto cierra la ficha y quita la selección
+await page.evaluate(() => window.__L_layers.find((l) => l.obj.id === '9-174-0-0-5-12-1').click());
+await page.waitForSelector('#sheet:not([hidden])');
+await page.evaluate(() => window.__map.fire('click', { latlng: { lat: 41.79, lng: -3.51 } }));
+ok(await page.isHidden('#sheet'), 'tocar fuera cierra la ficha');
+
+// 9h. Solo Catastro: tocar el mapa consulta la parcela catastral
+await page.click('#btn-capa');
+await page.click('dialog >> text=Recintos SIGPAC');
+await page.click('dialog >> text=Hecho');
+ok(await page.evaluate(() => { const c = JSON.parse(localStorage.getItem('tierras.capas')); return c.catastro && !c.recintos; }), 'solo catastro visible');
+await page.evaluate(() => window.__map.fire('click', { latlng: { lat: 41.8005, lng: -3.4995 } }));
+await page.waitForFunction(() => document.querySelector('#sheet-body').textContent.includes('09174A0 0500012'));
+const cat = await page.textContent('#sheet-body');
+ok(cat.includes('Parcela 12') && cat.includes('0,92 ha') && cat.includes('Labor o labradio secano'), 'ficha del Catastro con referencia, superficie y cultivos');
+await page.waitForTimeout(500);
+await page.screenshot({ path: `${SHOTS}/17-catastro.png` });
+await page.click('#sheet >> text=Ver en la Sede del Catastro');
+ok((await page.evaluate(() => window.__abierto)).includes('rc1=09174A0&rc2=0500012'), 'enlace a la Sede del Catastro');
+await page.evaluate(() => { window.__impreso = ''; });
+await page.click('#sheet >> text=Imprimir o PDF');
+await page.waitForFunction(() => window.__impreso, null, { timeout: 15000 });
+ok((await page.evaluate(() => window.__impreso)).includes('Parcela catastral 09174A00500012'), 'imprime la parcela catastral');
+await page.click('#sheet .sheet-close');
+await page.click('#btn-capa');
+await page.click('dialog >> text=Recintos SIGPAC');
+await page.click('dialog >> text=Hecho');
+
+// 9i. Pueblos en orden alfabético (buscador)
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Pueblos y titulares');
+await page.click('dialog button:has-text("Añadir pueblo")');
+await page.fill('dialog .card:last-of-type input >> nth=0', 'Alcubilla');
+await page.fill('dialog .card:last-of-type input >> nth=2', '7');
+await page.click('dialog button[type=submit]');
+await page.click('#btn-buscar');
+const orden = await page.$$eval('dialog select option', (os) => os.map((o) => o.textContent));
+ok(JSON.stringify(orden) === JSON.stringify(['Alcubilla', 'Brazacorta', 'Huerta de Rey']), `pueblos ordenados (${orden.join(', ')})`);
+await page.click('#dialog-close');
+
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });
 await page.click('.tab[data-view=tierras]');

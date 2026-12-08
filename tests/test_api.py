@@ -27,6 +27,28 @@ FAKE = [
 ]
 
 
+RCCOOR_XML = b"""<?xml version="1.0" encoding="utf-8"?>
+<consulta_coordenadas xmlns="http://www.catastro.meh.es/"><control><cucoor>1</cucoor><cuerr>0</cuerr></control>
+<coordenadas><coord><pc><pc1>09174A0</pc1><pc2>0500012</pc2></pc><geo><xcen>-3.5</xcen><ycen>41.8</ycen><srs>EPSG:4326</srs></geo>
+<ldt>Pol\xc3\xadgono 5 Parcela 12 LA HOYA. HUERTA DE REY (BURGOS)</ldt></coord></coordenadas></consulta_coordenadas>"""
+
+GML_XML = b"""<?xml version="1.0" encoding="ISO-8859-1"?>
+<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:cp="http://inspire.ec.europa.eu/schemas/cp/4.0">
+<gml:featureMember><cp:CadastralParcel gml:id="ES.SDGC.CP.09174A00500012"><cp:areaValue uom="m2">9245</cp:areaValue>
+<cp:geometry><gml:MultiSurface><gml:surfaceMember><gml:Surface><gml:patches><gml:PolygonPatch>
+<gml:exterior><gml:LinearRing><gml:posList srsDimension="2">41.8 -3.5 41.8 -3.499 41.801 -3.499 41.801 -3.5 41.8 -3.5</gml:posList></gml:LinearRing></gml:exterior>
+</gml:PolygonPatch></gml:patches></gml:Surface></gml:surfaceMember></gml:MultiSurface></cp:geometry>
+<cp:nationalCadastralReference>09174A00500012</cp:nationalCadastralReference></cp:CadastralParcel></gml:featureMember></gml:FeatureCollection>"""
+
+DNPRC_XML = b"""<?xml version="1.0" encoding="utf-8"?>
+<consulta_dnp xmlns="http://www.catastro.meh.es/"><bico><bi><ldt>LA HOYA</ldt></bi>
+<lspr><spr><cspr>a</cspr><dspr><ccc>C-</ccc><dcc>LABOR O LABRADIO SECANO</dcc><ip>02</ip><ssp>9000</ssp></dspr></spr>
+<spr><cspr>b</cspr><dspr><ccc>E-</ccc><dcc>PASTOS</dcc><ip>00</ip><ssp>245</ssp></dspr></spr></lspr></bico></consulta_dnp>"""
+
+RCCOOR_ERROR = b"""<consulta_coordenadas xmlns="http://www.catastro.meh.es/"><control><cuerr>1</cuerr></control>
+<lerr><err><cod>17</cod><des>NO HAY NINGUNA PARCELA EN ESAS COORDENADAS</des></err></lerr></consulta_coordenadas>"""
+
+
 class FakeResp:
     def __init__(self, data, status=200, ctype="application/json", content=b""):
         self._data, self.status_code, self.content = data, status, content
@@ -43,6 +65,12 @@ def fake_get(url, params=None, timeout=None):
     params = params or {}
     if "ign.es" in url:
         return FakeResp(None, ctype="image/jpeg", content=b"\xff\xd8fakejpeg")
+    if "Consulta_RCCOOR" in url:
+        return FakeResp(None, ctype="text/xml", content=RCCOOR_XML)
+    if "wfsCP" in url:
+        return FakeResp(None, ctype="text/xml", content=GML_XML)
+    if "Consulta_DNPRC" in url:
+        return FakeResp(None, ctype="text/xml", content=DNPRC_XML)
     if "catastro" in url:
         import io
         from PIL import Image
@@ -70,8 +98,9 @@ def client(tmp_path, monkeypatch):
     for mod in [m for m in list(sys.modules) if m == "app" or m.startswith("app.")]:
         del sys.modules[mod]
     app_mod = importlib.import_module("app")
-    from app import sigpac, tiles
+    from app import catastro, sigpac, tiles
     monkeypatch.setattr(sigpac._session, "get", fake_get)
+    monkeypatch.setattr(catastro._session, "get", fake_get)
     monkeypatch.setattr(tiles._session, "get", fake_get)
     app = app_mod.create_app()
     app.testing = True
@@ -231,3 +260,33 @@ def test_catastro_transparente(client):
     assert r.status_code == 200 and r.mimetype == "image/png"
     img = Image.open(io.BytesIO(r.data))
     assert img.mode == "RGBA" and img.getpixel((0, 0))[3] == 0 and img.getpixel((10, 10))[3] == 255
+
+
+def test_catastro_por_punto(client, monkeypatch):
+    token = setup_admin(client)
+    r = client.get("/api/catastro/punto?lat=41.8005&lon=-3.4995", headers=auth(token))
+    assert r.status_code == 200, r.json
+    d = r.json
+    assert d["refcat"] == "09174A00500012"
+    assert "Parcela 12" in d["descripcion"]
+    assert d["superficie_m2"] == 9245
+    # el GML viene en orden lat lon: tiene que quedar lon, lat
+    assert d["geometry"]["type"] == "Polygon" and d["geometry"]["coordinates"][0][0] == [-3.5, 41.8]
+    assert [s["cultivo"] for s in d["subparcelas"]] == ["Labor o labradio secano", "Pastos"]
+    assert d["sede"].endswith("rc1=09174A0&rc2=0500012")
+    # punto sin parcela -> 404 con el mensaje del Catastro
+    from app import catastro
+    monkeypatch.setattr(catastro._session, "get", lambda url, params=None, timeout=None: FakeResp(None, ctype="text/xml", content=RCCOOR_ERROR))
+    r = client.get("/api/catastro/punto?lat=41.9&lon=-3.4", headers=auth(token))
+    assert r.status_code == 404 and "parcela" in r.json["message"].lower()
+    assert client.get("/api/catastro/punto?lat=50&lon=10", headers=auth(token)).status_code == 400
+
+
+def test_pueblos_en_orden_alfabetico(client):
+    token = setup_admin(client)
+    r = client.put("/api/config", headers=auth(token), json={"pueblos": [
+        {"nombre": "Quintanarraya", "provincia": 9, "municipio": 174},
+        {"nombre": "Ávila de prueba", "provincia": 5, "municipio": 19},
+        {"nombre": "Hinojar del Rey", "provincia": 9, "municipio": 174},
+        {"nombre": "Brazacorta", "provincia": 9, "municipio": 55}]})
+    assert [p["nombre"] for p in r.json["pueblos"]] == ["Ávila de prueba", "Brazacorta", "Hinojar del Rey", "Quintanarraya"]

@@ -149,7 +149,7 @@ async function entrarEnApp(acc) {
   $('#avatar-btn').setAttribute('aria-label', `Cuenta de ${acc.display_name} y ajustes`);
   cargarConfig();
   if (!mapaIniciado) {
-    mapa.init({ onSelectFeature: abrirRecinto, onLongPress: abrirPunto, setHint: (t) => { $('#map-hint').textContent = t; } });
+    mapa.init({ onSelectFeature: abrirRecinto, onLongPress: abrirPunto, onMapClick: clicEnMapa, setHint: (t) => { $('#map-hint').textContent = t; } });
     pintarBotonCapas();
     mapaIniciado = true;
   }
@@ -307,6 +307,96 @@ function abrirPunto(latlng) {
   $('#sheet').hidden = false;
 }
 
+function pueblosOrdenados() {
+  return [...config.pueblos].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+}
+
+// Clic en una zona del mapa sin recinto: con solo el Catastro visible, consulta la
+// parcela catastral; si no, cierra la ficha y quita la selección.
+function clicEnMapa(latlng) {
+  const capas = mapa.getCapas();
+  if (capas.catastro && !capas.recintos) { consultarCatastro(latlng); return; }
+  cerrarSheet();
+}
+
+const nfM2 = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 0 });
+let catastroId = 0;
+
+async function consultarCatastro(latlng) {
+  const id = ++catastroId;
+  sheetFeature = null; sheetPunto = null;
+  mapa.limpiarResaltado();
+  $('#sheet-body').replaceChildren(el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
+    el('p', { class: 'muted', text: 'Consultando el Catastro…' }));
+  $('#sheet').hidden = false;
+  let d;
+  try {
+    d = await api(`/api/catastro/punto?lat=${latlng.lat.toFixed(7)}&lon=${latlng.lng.toFixed(7)}`, { timeout: 45000 });
+  } catch (e) {
+    if (id !== catastroId) return;
+    $('#sheet-body').replaceChildren(el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
+      el('p', { class: 'form-error', text: e instanceof OfflineError ? 'Sin conexión: la consulta al Catastro necesita internet.' : e.message }),
+      bloquePunto(latlng.lat, latlng.lng));
+    return;
+  }
+  if (id !== catastroId || $('#sheet').hidden) return;
+  const feature = { type: 'Feature', properties: {}, geometry: d.geometry };
+  mapa.resaltar([feature], { zoom: false, color: '#ff1744' });
+  const ha = d.superficie_m2 ? d.superficie_m2 / 10000 : null;
+  const ref = `${d.refcat.slice(0, 7)} ${d.refcat.slice(7)}`;
+  $('#sheet-body').replaceChildren(
+    el('h2', { id: 'sheet-title', text: 'Parcela del Catastro' }),
+    d.descripcion ? el('p', { class: 'muted', text: d.descripcion }) : null,
+    el('dl', { class: 'kv' },
+      el('dt', { text: 'Referencia' }), el('dd', { text: ref }),
+      ha !== null ? el('dt', { text: 'Superficie' }) : null,
+      ha !== null ? el('dd', { text: `${fmtHa(ha)} (${nfM2.format(d.superficie_m2)} m²)` }) : null,
+      d.subparcelas.length ? el('dt', { text: 'Cultivos' }) : null,
+      d.subparcelas.length ? el('dd', {}, d.subparcelas.map((s) => el('div', {
+        text: `${s.codigo ? `${s.codigo}) ` : ''}${s.cultivo || '—'}${s.superficie_m2 ? ` · ${fmtHa(s.superficie_m2 / 10000)}` : ''}`,
+      }))) : null),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Ver en la Sede del Catastro', onclick: () => window.open(d.sede, '_blank', 'noopener') }),
+      el('button', { class: 'btn', type: 'button', text: 'Imprimir o PDF', onclick: () => imprimirCatastro(d) })),
+    bloquePunto(latlng.lat, latlng.lng));
+}
+
+async function imprimirCatastro(d) {
+  toast('Preparando el plano…');
+  const imagen = await impresion.dibujarPlano([{ type: 'Feature', properties: {}, geometry: d.geometry }], [],
+    { atribucion: 'Imagen: PNOA © IGN · Parcela: © D. G. del Catastro' });
+  const p = geo.puntoInterior(d.geometry);
+  await impresion.imprimir({
+    titulo: `Parcela catastral ${d.refcat}`,
+    subtitulo: d.descripcion,
+    datos: [
+      ['Referencia catastral', d.refcat],
+      ['Superficie', d.superficie_m2 ? `${fmtHa(d.superficie_m2 / 10000)} (${nfM2.format(d.superficie_m2)} m²)` : '—'],
+      ['Cultivos', d.subparcelas.length ? d.subparcelas.map((s) => `${s.cultivo}${s.superficie_m2 ? ` (${fmtHa(s.superficie_m2 / 10000)})` : ''}`).join(', ') : '—'],
+      ['Punto de acceso', geo.textoCoordenadas(p.lat, p.lng).decimal],
+    ],
+    imagen,
+    notas: [],
+  });
+}
+
+// Desde la ficha de un recinto de un municipio que no está en la lista (solo admin).
+function añadirPuebloDesde(props, punto) {
+  const fila = { nombre: '', provincia: props.provincia, municipio: props.municipio,
+    agregado: props.agregado, zona: '' };
+  dialogoPueblos(fila);
+  if (!punto) return;
+  // El nombre se intenta sacar del Catastro («… . HUERTA DE REY (BURGOS)»).
+  api(`/api/catastro/punto?lat=${punto.lat.toFixed(7)}&lon=${punto.lng.toFixed(7)}`, { timeout: 30000 }).then((d) => {
+    const m = (d.descripcion || '').match(/([^.]+?)\s*\([^)]*\)\s*$/);
+    if (!m || fila.nombre) return;
+    fila.nombre = m[1].trim().toLowerCase().replace(/(^|\s|-)(\p{L})/gu, (x, a, b) => a + b.toUpperCase())
+      .replace(/\b(De|Del|La|Las|Los|El|Y)\b/g, (w) => w.toLowerCase());
+    const inp = document.querySelector('#dialog-body .card:last-of-type input[type=text]');
+    if (inp && !inp.value) inp.value = fila.nombre;
+  }).catch(() => {});
+}
+
 function refrescarSheet() {
   if (!$('#sheet').hidden && sheetFeature) renderSheet();
 }
@@ -364,6 +454,18 @@ function renderSheet() {
         } })),
     );
   }
+  const extra = el('div', { class: 'btn-row' });
+  if (mapa.getCapas().catastro) {
+    const punto = sheetPunto || geo.puntoInterior(f.geometry);
+    extra.append(el('button', { class: 'btn', type: 'button', text: 'Datos del Catastro aquí', onclick: () => consultarCatastro(punto) }));
+  }
+  const conocido = config.pueblos.some((x) => x.provincia === p.provincia && x.municipio === p.municipio
+    && (x.agregado === null || x.agregado === p.agregado));
+  if (!conocido && store.currentUser()?.is_admin) {
+    extra.append(el('button', { class: 'btn', type: 'button', text: 'Añadir este pueblo a la lista',
+      onclick: () => añadirPuebloDesde(p, sheetPunto || geo.puntoInterior(f.geometry)) }));
+  }
+  if (extra.children.length) body.append(extra);
   if (sheetPunto) body.append(bloquePunto(sheetPunto.lat, sheetPunto.lng));
   $('#sheet').hidden = false;
 }
@@ -468,7 +570,7 @@ function dialogoBuscar() {
     return;
   }
   const ultimo = localStorage.getItem('tierras.ultimoPueblo');
-  const pueblo = el('select', {}, config.pueblos.map((p) => el('option', { value: p.id, text: p.nombre, selected: p.id === ultimo })));
+  const pueblo = el('select', {}, pueblosOrdenados().map((p) => el('option', { value: p.id, text: p.nombre, selected: p.id === ultimo })));
   const pol = el('input', { type: 'number', inputmode: 'numeric', min: 1, required: true });
   const par = el('input', { type: 'number', inputmode: 'numeric', min: 1 });
   const error = el('p', { class: 'form-error', role: 'alert' });
@@ -615,14 +717,14 @@ function dialogoCapas() {
     })));
   const check = (clave, texto, ayuda) => {
     const input = el('input', { type: 'checkbox', checked: capas[clave] });
-    input.addEventListener('change', () => mapa.setCapas({ [clave]: input.checked }));
+    input.addEventListener('change', () => { mapa.setCapas({ [clave]: input.checked }); cerrarSheet(); });
     return [el('label', { class: 'check' }, input, el('span', { text: texto })), ayuda ? el('p', { class: 'muted', style: 'margin:-0.3rem 0 0.6rem 2rem', text: ayuda }) : null];
   };
   abrirDialogo('Capas del mapa',
     el('h3', { text: 'Fondo' }), base,
     el('h3', { text: 'Encima' }),
     ...check('recintos', 'Recintos SIGPAC (bordes amarillos)'),
-    ...check('catastro', 'Parcelas del Catastro', 'Se ven al acercar mucho el mapa. Sirve para comparar lindes con SIGPAC.'),
+    ...check('catastro', 'Parcelas del Catastro', 'Se ven al acercar mucho el mapa. Si quitas los recintos SIGPAC y dejas solo el Catastro, al tocar una parcela verás sus datos catastrales.'),
     el('p', { class: 'muted', style: 'margin-top:1rem', text: 'Consejo: mantén pulsado el dedo en cualquier punto del mapa para ver sus coordenadas y cómo llegar.' }),
     el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-primary', type: 'button', text: 'Hecho', onclick: cerrarDialogo })));
 }
@@ -938,7 +1040,7 @@ function menuCuenta() {
       item('Usar sin conexión (descargar mapas)', dialogoOffline),
       item('Cambiar mi nombre o contraseña', dialogoPerfil),
       u?.is_admin ? item('Usuarios', dialogoUsuarios) : null,
-      u?.is_admin ? item('Pueblos y titulares', dialogoPueblos) : null,
+      u?.is_admin ? item('Pueblos y titulares', () => dialogoPueblos()) : null,
       item('Acerca de', dialogoAcercaDe)),
     el('ul', { class: 'menu' },
       item(`Cerrar sesión de ${actual?.display_name || ''}`, cerrarSesion, 'btn btn-danger')));
@@ -1164,8 +1266,9 @@ function editarUsuario(u) {
 }
 
 // ---- Pueblos y titulares (admin) ----
-function dialogoPueblos() {
-  const filas = config.pueblos.map((p) => ({ ...p }));
+function dialogoPueblos(nueva = null) {
+  const filas = pueblosOrdenados().map((p) => ({ ...p }));
+  if (nueva && nueva.municipio !== undefined) filas.push(nueva);
   const cont = el('div');
   const titulares = el('textarea', { rows: 3, placeholder: 'Un nombre por línea' });
   titulares.value = config.titulares.join('\n');

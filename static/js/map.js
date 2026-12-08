@@ -24,13 +24,15 @@ let ultimaPos = null;
 const cargados = new Map();          // key -> layer de recinto
 let onSelect = () => {};
 let onPunto = () => {};
+let onClicMapa = () => {};
 let hint = () => {};
 
 export function getMap() { return map; }
 
-export function init({ onSelectFeature, onLongPress, setHint }) {
+export function init({ onSelectFeature, onLongPress, onMapClick, setHint }) {
   onSelect = onSelectFeature;
   onPunto = onLongPress || onPunto;
+  onClicMapa = onMapClick || onClicMapa;
   hint = setHint;
   let vista = null;
   try { vista = JSON.parse(localStorage.getItem(VIEW_KEY)); } catch { /* nada */ }
@@ -62,7 +64,8 @@ export function init({ onSelectFeature, onLongPress, setHint }) {
     cargarRecintos();
   }, 350));
   map.on('zoomend', actualizarEtiquetas);
-  map.on('click', (ev) => { if (medicion) añadirPunto(ev.latlng); });
+  // Clic en una zona sin recinto: medir, o lo que decida la app (catastro / deseleccionar).
+  map.on('click', (ev) => { if (medicion) añadirPunto(ev.latlng); else onClicMapa(ev.latlng); });
   store.events.addEventListener('change', () => pintarMias());
   pintarMias();
   cargarRecintos();
@@ -216,11 +219,11 @@ function actualizarEtiquetas() {
 }
 
 // ---- Resaltar y centrar ----
-export function resaltar(features, { zoom = true } = {}) {
+export function resaltar(features, { zoom = true, color = '#ffffff' } = {}) {
   resaltadoLayer.clearLayers();
   if (!features.length) return;
   const layer = L.geoJSON({ type: 'FeatureCollection', features }, {
-    style: { color: '#ffffff', weight: 5, dashArray: '8 6', fill: false, opacity: 1 }, interactive: false,
+    style: { color, weight: 5, dashArray: '8 6', fill: color !== '#ffffff', fillColor: color, fillOpacity: 0.12, opacity: 1 }, interactive: false,
   }).addTo(resaltadoLayer);
   if (zoom) map.fitBounds(layer.getBounds(), { padding: [40, 40], maxZoom: 18 });
 }

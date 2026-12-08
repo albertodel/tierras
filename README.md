@@ -6,7 +6,8 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 - **Mis tierras**: lista por pueblo con las hectáreas (calculadas a partir del recinto, son aproximadas).
 - **Medir** distancias y superficies tocando el mapa o caminando con el GPS.
 - **Cómo llegar** (abre Google Maps), **coordenadas** (decimales y UTM) del punto tocado o mantenido pulsado.
-- **Capas**: foto aérea o mapa, recintos SIGPAC y **parcelas del Catastro** (WMS de la D. G. del Catastro, a través de la Pi).
+- **Capas**: foto aérea o mapa, recintos SIGPAC y **parcelas del Catastro** (WMS de la D. G. del Catastro, a través de la Pi). Con solo el Catastro visible, al tocar una parcela se ven su referencia catastral, superficie y cultivos (servicios OVC + WFS INSPIRE), con enlace a la Sede e impresión.
+- Tocar fuera de un recinto cierra la ficha y quita la selección.
 - **Imprimir o guardar en PDF** el plano de una tierra con sus datos y notas.
 - **Notas** del campo por tierra y fecha. Se pueden escribir **sin cobertura** y se envían solas al volver la conexión.
 - **Varias cuentas** abiertas en el mismo móvil; se cambia de una a otra tocando el avatar, sin contraseña.
