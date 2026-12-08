@@ -77,6 +77,12 @@ await page.click('dialog button[type=submit]');
 await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Sin conexión · 1 pendiente'));
 ok(true, 'sin conexión: 1 pendiente');
 await page.screenshot({ path: `${SHOTS}/08-offline.png` });
+// Recargar la app sin conexión: la sirve el service worker
+await page.reload();
+await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+await page.waitForFunction(() => document.querySelector('#notas-content').textContent.includes('Nota sin cobertura'));
+ok(true, 'la app abre sin conexión y conserva la nota pendiente');
+await page.click('.tab[data-view=notas]');
 await ctx.setOffline(false);
 await page.evaluate(() => window.dispatchEvent(new Event('online')));
 await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Al día'), null, { timeout: 8000 });
