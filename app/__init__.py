@@ -1,0 +1,458 @@
+"""Mis Tierras — servidor Flask."""
+import json
+import logging
+import os
+import re
+import uuid
+
+from flask import Flask, g, jsonify, request, send_file, send_from_directory
+
+from . import auth, db, sigpac, tiles
+
+VERSION = "1.0.0"
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
+MAX_GEOM_BYTES = 300_000
+MAX_TEXT = 5000
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+def err(code, message, status=400):
+    return jsonify(error=code, message=message), status
+
+
+def _str(value, maxlen=200):
+    return str(value or "").strip()[:maxlen]
+
+
+def _int_or_none(value):
+    if value in (None, "", "null"):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(value)
+
+
+def create_app():
+    app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+    app.json.ensure_ascii = False
+    db.init_db()
+    if os.environ.get("DB_SNAPSHOT", "1") == "1":
+        db.start_snapshot_thread(int(os.environ.get("DB_SNAPSHOT_HOUR", "4")))
+
+    # --- Cabeceras -------------------------------------------------------------
+    @app.after_request
+    def headers(resp):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        resp.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(), microphone=()")
+        if request.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    # --- Ficheros estáticos ----------------------------------------------------
+    def static_file(path, cache="no-cache"):
+        resp = send_from_directory(STATIC_DIR, path)
+        resp.headers["Cache-Control"] = cache
+        return resp
+
+    @app.get("/")
+    def index():
+        return static_file("index.html")
+
+    @app.get("/sw.js")
+    def service_worker():
+        resp = static_file("sw.js")
+        resp.headers["Service-Worker-Allowed"] = "/"
+        return resp
+
+    @app.get("/manifest.webmanifest")
+    def manifest():
+        resp = static_file("manifest.webmanifest")
+        resp.mimetype = "application/manifest+json"
+        return resp
+
+    @app.get("/static/<path:path>")
+    def static_assets(path):
+        return static_file(path)
+
+    # --- Estado y configuración inicial ------------------------------------------
+    @app.get("/api/estado")
+    def estado():
+        n = db.connect().execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+        return jsonify(needs_setup=(n == 0), version=VERSION)
+
+    @app.post("/api/setup")
+    def setup():
+        conn = db.connect()
+        if conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] > 0:
+            return err("ya_configurado", "La aplicación ya está configurada.", 409)
+        data = request.get_json(silent=True) or {}
+        username = _str(data.get("username"), 40).lower()
+        display = _str(data.get("display_name"), 60) or username
+        password = data.get("password") or ""
+        if not re.fullmatch(r"[a-z0-9._-]{3,40}", username):
+            return err("usuario_invalido", "El usuario solo puede tener letras, números, punto y guion (mín. 3).")
+        problem = auth.validate_password(password)
+        if problem:
+            return err("password_invalida", problem)
+        cur = conn.execute("INSERT INTO users(username, display_name, pass_hash, is_admin, created_at) "
+                           "VALUES (?, ?, ?, 1, ?)", (username, display, auth.hash_password(password), db.now_ms()))
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+        token = auth.create_token(row["id"], _str(data.get("device"), 120) or "navegador")
+        return jsonify(token=token, user=auth.public_user(row))
+
+    # --- Sesiones ----------------------------------------------------------------
+    @app.post("/api/login")
+    def login():
+        data = request.get_json(silent=True) or {}
+        username = _str(data.get("username"), 40).lower()
+        password = data.get("password") or ""
+        wait = auth.is_locked(username)
+        if wait:
+            minutes = max(1, round(wait / 60))
+            return err("bloqueado", f"Demasiados intentos. Prueba otra vez en {minutes} min.", 429)
+        row = db.connect().execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        if not row or not row["active"] or not auth.check_password(password, row["pass_hash"]):
+            auth.register_fail(username)
+            return err("credenciales", "Usuario o contraseña incorrectos.", 401)
+        auth.clear_fails(username)
+        token = auth.create_token(row["id"], _str(data.get("device"), 120) or "navegador")
+        return jsonify(token=token, user=auth.public_user(row))
+
+    @app.post("/api/logout")
+    @auth.login_required
+    def logout():
+        auth.revoke_token(g.token)
+        return jsonify(ok=True)
+
+    @app.get("/api/me")
+    @auth.login_required
+    def me():
+        return jsonify(user=auth.public_user(g.user), version=VERSION)
+
+    @app.put("/api/me")
+    @auth.login_required
+    def update_me():
+        data = request.get_json(silent=True) or {}
+        display = _str(data.get("display_name"), 60)
+        if not display:
+            return err("nombre_vacio", "El nombre no puede estar vacío.")
+        conn = db.connect()
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (display, g.user["id"]))
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (g.user["id"],)).fetchone()
+        return jsonify(user=auth.public_user(row))
+
+    @app.post("/api/me/password")
+    @auth.login_required
+    def change_password():
+        data = request.get_json(silent=True) or {}
+        if not auth.check_password(data.get("actual") or "", g.user["pass_hash"]):
+            return err("credenciales", "La contraseña actual no es correcta.", 403)
+        problem = auth.validate_password(data.get("nueva") or "")
+        if problem:
+            return err("password_invalida", problem)
+        conn = db.connect()
+        conn.execute("UPDATE users SET pass_hash = ? WHERE id = ?",
+                     (auth.hash_password(data["nueva"]), g.user["id"]))
+        conn.commit()
+        return jsonify(ok=True)
+
+    # --- Usuarios (administración) -------------------------------------------------
+    def user_row_out(r):
+        out = auth.public_user(r)
+        out["active"] = bool(r["active"])
+        return out
+
+    @app.get("/api/usuarios")
+    @auth.admin_required
+    def list_users():
+        rows = db.connect().execute("SELECT * FROM users ORDER BY display_name").fetchall()
+        return jsonify(usuarios=[user_row_out(r) for r in rows])
+
+    @app.post("/api/usuarios")
+    @auth.admin_required
+    def create_user():
+        data = request.get_json(silent=True) or {}
+        username = _str(data.get("username"), 40).lower()
+        display = _str(data.get("display_name"), 60) or username
+        if not re.fullmatch(r"[a-z0-9._-]{3,40}", username):
+            return err("usuario_invalido", "El usuario solo puede tener letras, números, punto y guion (mín. 3).")
+        problem = auth.validate_password(data.get("password") or "")
+        if problem:
+            return err("password_invalida", problem)
+        conn = db.connect()
+        if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+            return err("usuario_existe", "Ya existe un usuario con ese nombre.", 409)
+        cur = conn.execute("INSERT INTO users(username, display_name, pass_hash, is_admin, created_at) "
+                           "VALUES (?, ?, ?, ?, ?)",
+                           (username, display, auth.hash_password(data["password"]),
+                            1 if data.get("is_admin") else 0, db.now_ms()))
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return jsonify(usuario=user_row_out(row))
+
+    def _admins_left(conn, excluding):
+        return conn.execute("SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND active = 1 AND id != ?",
+                            (excluding,)).fetchone()["n"]
+
+    @app.put("/api/usuarios/<int:uid>")
+    @auth.admin_required
+    def update_user(uid):
+        data = request.get_json(silent=True) or {}
+        conn = db.connect()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        if not row:
+            return err("no_existe", "Ese usuario no existe.", 404)
+        display = _str(data.get("display_name"), 60) or row["display_name"]
+        is_admin = 1 if data.get("is_admin", bool(row["is_admin"])) else 0
+        active = 1 if data.get("active", bool(row["active"])) else 0
+        if (not is_admin or not active) and row["is_admin"] and _admins_left(conn, uid) == 0:
+            return err("ultimo_admin", "Tiene que quedar al menos un administrador activo.")
+        if data.get("password"):
+            problem = auth.validate_password(data["password"])
+            if problem:
+                return err("password_invalida", problem)
+        conn.execute("UPDATE users SET display_name = ?, is_admin = ?, active = ? WHERE id = ?",
+                     (display, is_admin, active, uid))
+        if data.get("password"):
+            conn.execute("UPDATE users SET pass_hash = ? WHERE id = ?", (auth.hash_password(data["password"]), uid))
+            conn.execute("DELETE FROM tokens WHERE user_id = ?", (uid,))
+        if not active:
+            conn.execute("DELETE FROM tokens WHERE user_id = ?", (uid,))
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        return jsonify(usuario=user_row_out(row))
+
+    @app.delete("/api/usuarios/<int:uid>")
+    @auth.admin_required
+    def delete_user(uid):
+        if uid == g.user["id"]:
+            return err("propio", "No puedes borrar tu propio usuario.")
+        conn = db.connect()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        if not row:
+            return err("no_existe", "Ese usuario no existe.", 404)
+        if row["is_admin"] and _admins_left(conn, uid) == 0:
+            return err("ultimo_admin", "Tiene que quedar al menos un administrador activo.")
+        conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+        conn.commit()
+        return jsonify(ok=True)
+
+    # --- Configuración compartida -------------------------------------------------------
+    @app.get("/api/config")
+    @auth.login_required
+    def get_config():
+        return jsonify(pueblos=db.get_config("pueblos"), titulares=db.get_config("titulares"))
+
+    @app.put("/api/config")
+    @auth.admin_required
+    def put_config():
+        data = request.get_json(silent=True) or {}
+        if "pueblos" in data:
+            pueblos = []
+            try:
+                for p in data["pueblos"][:50]:
+                    nombre = _str(p.get("nombre"), 60)
+                    if not nombre:
+                        continue
+                    pid = _str(p.get("id"), 60) or re.sub(r"[^a-z0-9]+", "-", nombre.lower()).strip("-")
+                    pueblos.append({"id": pid, "nombre": nombre,
+                                    "provincia": int(p["provincia"]), "municipio": int(p["municipio"]),
+                                    "agregado": _int_or_none(p.get("agregado")),
+                                    "zona": _int_or_none(p.get("zona"))})
+            except (KeyError, TypeError, ValueError):
+                return err("pueblo_invalido", "Revisa los códigos de los pueblos: tienen que ser números.")
+            db.set_config("pueblos", pueblos)
+        if "titulares" in data:
+            titulares = [_str(t, 60) for t in data["titulares"][:30] if _str(t, 60)]
+            db.set_config("titulares", titulares)
+        return get_config()
+
+    # --- SIGPAC ------------------------------------------------------------------------
+    def find_pueblo(pid):
+        return next((p for p in db.get_config("pueblos") if p["id"] == pid), None)
+
+    @app.get("/api/sigpac/recintos")
+    @auth.login_required
+    def sigpac_recintos():
+        try:
+            minx, miny, maxx, maxy = (float(v) for v in request.args.get("bbox", "").split(","))
+        except ValueError:
+            return err("bbox", "Parámetro bbox incorrecto.")
+        try:
+            return jsonify(sigpac.recintos_bbox(minx, miny, maxx, maxy))
+        except sigpac.SigpacError as e:
+            return err("sigpac", str(e), 502)
+
+    @app.get("/api/sigpac/buscar")
+    @auth.login_required
+    def sigpac_buscar():
+        pueblo = find_pueblo(request.args.get("pueblo", ""))
+        if not pueblo:
+            return err("pueblo", "Elige un pueblo de la lista.")
+        try:
+            poligono = int(request.args.get("poligono", ""))
+            parcela = _int_or_none(request.args.get("parcela"))
+        except ValueError:
+            return err("numeros", "El polígono y la parcela tienen que ser números.")
+        try:
+            return jsonify(sigpac.buscar(pueblo, poligono, parcela))
+        except sigpac.SigpacError as e:
+            return err("sigpac", str(e), 502)
+
+    @app.get("/api/sigpac/pueblo/<pid>")
+    @auth.login_required
+    def sigpac_pueblo(pid):
+        pueblo = find_pueblo(pid)
+        if not pueblo:
+            return err("pueblo", "Ese pueblo no está en la lista.", 404)
+        try:
+            centro = sigpac.centro_pueblo(pueblo)
+        except sigpac.SigpacError as e:
+            return err("sigpac", str(e), 502)
+        if not centro:
+            return err("sin_datos", "SIGPAC no devuelve recintos para ese pueblo. Revisa sus códigos.", 404)
+        return jsonify(centro)
+
+    # --- Teselas -----------------------------------------------------------------------
+    @app.get("/tiles/<layer>/<int:z>/<int:x>/<int:y>")
+    def tile(layer, z, x, y):
+        try:
+            path, mime = tiles.get_tile(layer, z, x, y)
+        except tiles.TileError as e:
+            return err("tesela", str(e), e.status)
+        resp = send_file(path, mimetype=mime, conditional=True)
+        resp.headers["Cache-Control"] = "public, max-age=2592000"
+        return resp
+
+    # --- Sincronización -------------------------------------------------------------------
+    def parcela_out(r):
+        return {"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
+                "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
+                "deleted": bool(r["deleted"]), "updated_at": r["updated_at"], "rev": r["rev"]}
+
+    def nota_out(r):
+        return {"id": r["id"], "parcela_key": r["parcela_key"], "fecha": r["fecha"], "texto": r["texto"],
+                "author_id": r["author_id"], "author_name": r["author_name"], "created_at": r["created_at"],
+                "updated_at": r["updated_at"], "deleted": bool(r["deleted"]), "rev": r["rev"]}
+
+    def apply_parcela(conn, item, now):
+        props = item.get("props") or {}
+        geom = item.get("geom") or {}
+        key = _str(item.get("key"), 80)
+        if not key or sigpac.ref_key(props) != key:
+            return False
+        if geom.get("type") not in ("Polygon", "MultiPolygon") or len(json.dumps(geom)) > MAX_GEOM_BYTES:
+            return False
+        updated = min(int(item.get("updated_at") or now), now + 300_000)
+        existing = conn.execute("SELECT updated_at FROM parcelas WHERE key = ?", (key,)).fetchone()
+        if existing and existing["updated_at"] > updated:
+            return True  # la versión del servidor es más reciente; el cliente la recibirá
+        clean_props = {f: int(props.get(f) or 0) for f in sigpac.REF_FIELDS}
+        for extra in ("pendiente_media", "altitud", "uso_sigpac"):
+            if props.get(extra) is not None:
+                clean_props[extra] = props[extra]
+        ha = sigpac.area_ha(geom)
+        clean_props["ha"] = ha
+        clean_props["key"] = key
+        rev = db.next_rev(conn)
+        conn.execute(
+            "INSERT INTO parcelas(key, nombre, titular, pueblo, props, geom, ha, deleted, updated_at, updated_by, rev)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET nombre=excluded.nombre,"
+            " titular=excluded.titular, pueblo=excluded.pueblo, props=excluded.props, geom=excluded.geom,"
+            " ha=excluded.ha, deleted=excluded.deleted, updated_at=excluded.updated_at,"
+            " updated_by=excluded.updated_by, rev=excluded.rev",
+            (key, _str(item.get("nombre"), 80), _str(item.get("titular"), 60), _str(item.get("pueblo"), 60),
+             json.dumps(clean_props), json.dumps(geom), ha, 1 if item.get("deleted") else 0,
+             updated, g.user["id"], rev))
+        return True
+
+    def apply_nota(conn, item, now):
+        try:
+            nid = str(uuid.UUID(str(item.get("id"))))
+        except ValueError:
+            return False
+        fecha = _str(item.get("fecha"), 10)
+        if not DATE_RE.match(fecha):
+            return False
+        texto = str(item.get("texto") or "")[:MAX_TEXT]
+        updated = min(int(item.get("updated_at") or now), now + 300_000)
+        existing = conn.execute("SELECT author_id, updated_at, created_at FROM notas WHERE id = ?", (nid,)).fetchone()
+        if existing:
+            if existing["author_id"] != g.user["id"] and not g.user["is_admin"]:
+                return False
+            if existing["updated_at"] > updated:
+                return True
+        if not texto.strip() and not item.get("deleted"):
+            return False
+        rev = db.next_rev(conn)
+        if existing:
+            conn.execute("UPDATE notas SET parcela_key=?, fecha=?, texto=?, updated_at=?, deleted=?, rev=? "
+                         "WHERE id=?", (_str(item.get("parcela_key"), 80) or None, fecha, texto, updated,
+                                        1 if item.get("deleted") else 0, rev, nid))
+        else:
+            created = min(int(item.get("created_at") or updated), now + 300_000)
+            conn.execute("INSERT INTO notas(id, parcela_key, fecha, texto, author_id, author_name, created_at,"
+                         " updated_at, deleted, rev) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (nid, _str(item.get("parcela_key"), 80) or None, fecha, texto, g.user["id"],
+                          g.user["display_name"], created, updated, 1 if item.get("deleted") else 0, rev))
+        return True
+
+    @app.post("/api/sync")
+    @auth.login_required
+    def sync():
+        data = request.get_json(silent=True) or {}
+        try:
+            since = int(data.get("since") or 0)
+        except (TypeError, ValueError):
+            since = 0
+        conn = db.connect()
+        now = db.now_ms()
+        rejected = {"parcelas": [], "notas": []}
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for item in (data.get("parcelas") or [])[:2000]:
+                if not apply_parcela(conn, item, now):
+                    rejected["parcelas"].append(item.get("key"))
+            for item in (data.get("notas") or [])[:5000]:
+                if not apply_nota(conn, item, now):
+                    rejected["notas"].append(item.get("id"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        # Se fija la revisión antes de leer, para no saltarse cambios que otro
+        # dispositivo confirme mientras tanto (se recibirán en la siguiente sync).
+        upto = db.current_rev()
+        deleted_filter = "" if since else " AND deleted = 0"
+        parcelas = conn.execute(f"SELECT * FROM parcelas WHERE rev > ? AND rev <= ?{deleted_filter} ORDER BY rev",
+                                (since, upto)).fetchall()
+        notas = conn.execute(f"SELECT * FROM notas WHERE rev > ? AND rev <= ?{deleted_filter} ORDER BY rev",
+                             (since, upto)).fetchall()
+        return jsonify(rev=upto, parcelas=[parcela_out(r) for r in parcelas],
+                       notas=[nota_out(r) for r in notas], rejected=rejected)
+
+    @app.errorhandler(404)
+    def not_found(e):
+        if request.path.startswith("/api/"):
+            return err("no_existe", "No encontrado.", 404)
+        return e
+
+    @app.errorhandler(500)
+    def server_error(e):
+        return err("servidor", "Error interno del servidor.", 500)
+
+    return app

@@ -1,0 +1,142 @@
+// Prueba de la interfaz con Playwright (móvil). Uso: node tests/ui_test.mjs
+import { chromium } from 'playwright';
+
+const BASE = process.env.BASE || 'http://localhost:8765';
+const SHOTS = process.env.SHOTS || '/tmp/shots';
+const errors = [];
+const ok = (cond, msg) => { if (!cond) throw new Error(`FALLO: ${msg}`); console.log(`✓ ${msg}`); };
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, locale: 'es-ES' });
+const page = await ctx.newPage();
+page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`console: ${m.text()}`); });
+
+// Vista inicial cerca de los recintos simulados y con zoom alto
+await page.addInitScript(() => localStorage.setItem('tierras.vista', JSON.stringify({ c: [41.8005, -3.4995], z: 16 })));
+await page.goto(BASE);
+
+// 1. Configuración inicial
+await page.waitForSelector('#auth-screen:not([hidden])');
+ok(await page.isVisible('#auth-name-field'), 'pantalla de configuración inicial');
+await page.screenshot({ path: `${SHOTS}/01-setup.png` });
+await page.fill('#auth-display', 'Alberto');
+await page.fill('#auth-user', 'alberto');
+await page.fill('#auth-pass', 'secreto123');
+await page.click('#auth-submit');
+await page.waitForSelector('#app:not([hidden])');
+ok(true, 'entra en la app tras crear el administrador');
+
+// 2. Recintos cargados en el mapa y tocar uno
+await page.waitForFunction(() => window.__L_layers.length >= 2);
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${SHOTS}/02-mapa.png` });
+await page.evaluate(() => window.__L_layers.find((l) => l.obj.id === '9-174-0-0-5-12-1').click());
+await page.waitForSelector('#sheet:not([hidden])');
+await page.waitForTimeout(400);
+const sheetTxt = await page.textContent('#sheet');
+ok(sheetTxt.includes('Pol. 5 · Parc. 12') && sheetTxt.includes('Huerta de Rey'), 'hoja con datos del recinto');
+ok(sheetTxt.includes('Marcar toda la parcela (2 recintos)'), 'ofrece marcar toda la parcela');
+await page.screenshot({ path: `${SHOTS}/03-hoja-recinto.png` });
+
+// 3. Marcar toda la parcela
+await page.click('text=Marcar toda la parcela');
+await page.waitForSelector('dialog[open]');
+await page.fill('dialog input[placeholder^="Por ejemplo"]', 'La Hoya');
+await page.screenshot({ path: `${SHOTS}/04-marcar.png` });
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => !document.querySelector('dialog').open);
+await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Al día'), null, { timeout: 8000 });
+ok(true, 'parcela marcada y sincronizada');
+
+// 4. Mis tierras
+await page.click('.tab[data-view=tierras]');
+const tierras = await page.textContent('#tierras-content');
+ok(tierras.includes('La Hoya') && tierras.includes('2 recintos'), 'aparece en Mis tierras agrupada');
+await page.screenshot({ path: `${SHOTS}/05-mis-tierras.png` });
+
+// 5. Nota desde la tierra
+await page.click('#tierras-content .list-item');
+await page.waitForSelector('dialog[open]');
+await page.click('dialog >> text=Añadir nota');
+ok((await page.$eval('dialog select', (s) => s.selectedOptions[0].textContent)).startsWith('La Hoya'), 'nota nueva con la tierra ya elegida');
+await page.fill('dialog textarea', 'Sembrado trigo, 180 kg/ha. Tractor John Deere.');
+await page.screenshot({ path: `${SHOTS}/06-nota.png` });
+await page.click('dialog button[type=submit]');
+await page.click('.tab[data-view=notas]');
+const notas = await page.textContent('#notas-content');
+ok(notas.includes('Sembrado trigo') && (await page.textContent('#notas-content .nota-tierra')) === 'La Hoya', 'nota visible en Notas con su tierra');
+await page.screenshot({ path: `${SHOTS}/07-notas.png` });
+
+// 6. Sin conexión: nota guardada en local y enviada al volver
+await ctx.setOffline(true);
+await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+await page.click('#btn-nueva-nota');
+await page.fill('dialog textarea', 'Nota sin cobertura');
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Sin conexión · 1 pendiente'));
+ok(true, 'sin conexión: 1 pendiente');
+await page.screenshot({ path: `${SHOTS}/08-offline.png` });
+await ctx.setOffline(false);
+await page.evaluate(() => window.dispatchEvent(new Event('online')));
+await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Al día'), null, { timeout: 8000 });
+ok(true, 'al volver la conexión se envía');
+
+// 7. Accesibilidad
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Accesibilidad');
+await page.click('dialog .seg[aria-label="Tamaño de letra"] >> text=Muy grande');
+await page.click('dialog .seg[aria-label="Contraste"] >> text=Alto');
+ok(await page.evaluate(() => document.documentElement.dataset.text === 'muy-grande' && document.documentElement.dataset.contrast === 'high'), 'cambia tamaño de letra y contraste');
+ok(!(await page.textContent('#dialog-body')).includes('null'), 'sin textos «null» en el diálogo');
+await page.screenshot({ path: `${SHOTS}/09-accesibilidad.png` });
+await page.click('dialog >> text=Volver a lo del sistema');
+ok(await page.evaluate(() => !document.documentElement.dataset.text && document.documentElement.classList.contains('text-system')), 'vuelve a seguir al sistema');
+await page.click('#dialog-close');
+
+// 8. Crear usuario y tener dos cuentas abiertas
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Usuarios');
+await page.click('dialog >> text=Nuevo usuario');
+await page.fill('dialog form input >> nth=0', 'padre');
+await page.fill('dialog form input >> nth=1', 'Papá');
+await page.fill('dialog form input[type=password]', 'campo2026');
+await page.click('dialog button[type=submit]');
+await page.waitForSelector('dialog >> text=@padre');
+ok(true, 'usuario creado');
+await page.click('#dialog-close');
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Añadir otra cuenta');
+await page.fill('#auth-user', 'padre');
+await page.fill('#auth-pass', 'campo2026');
+await page.click('#auth-submit');
+await page.waitForSelector('#app:not([hidden])');
+ok((await page.textContent('#avatar-btn')) === 'P', 'segunda cuenta activa');
+await page.click('.tab[data-view=notas]');
+await page.waitForFunction(() => document.querySelector('#notas-content').textContent.includes('Sembrado trigo'));
+ok(true, 'la segunda cuenta recibe las notas compartidas');
+await page.click('#avatar-btn');
+await page.screenshot({ path: `${SHOTS}/10-cuentas.png` });
+await page.click('dialog .account >> text=Alberto');
+await page.waitForFunction(() => document.querySelector('#avatar-btn').textContent === 'A');
+ok(true, 'cambio de cuenta sin contraseña');
+
+// 9. Buscar
+await page.click('.tab[data-view=mapa]');
+await page.click('#btn-buscar');
+await page.selectOption('dialog select', 'brazacorta');
+await page.fill('dialog input >> nth=0', '1');
+await page.fill('dialog input >> nth=1', '7');
+await page.click('dialog button[type=submit]');
+await page.waitForSelector('#sheet:not([hidden])');
+ok((await page.textContent('#sheet')).includes('Brazacorta'), 'búsqueda por polígono y parcela');
+await page.screenshot({ path: `${SHOTS}/11-busqueda.png` });
+
+// 10. Escritorio
+await page.setViewportSize({ width: 1280, height: 800 });
+await page.click('.tab[data-view=tierras]');
+await page.screenshot({ path: `${SHOTS}/12-escritorio.png` });
+
+await browser.close();
+if (errors.length) { console.log('\nErrores en la página:\n' + errors.join('\n')); process.exit(1); }
+console.log('\nTodo correcto.');

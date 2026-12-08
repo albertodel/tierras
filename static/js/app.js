@@ -1,0 +1,1048 @@
+// Mis Tierras — interfaz principal.
+import * as accounts from './accounts.js';
+import * as a11y from './a11y.js';
+import { api, ApiError, OfflineError, setUnauthorizedHandler } from './api.js';
+import * as mapa from './map.js';
+import * as offline from './offline.js';
+import * as store from './store.js';
+import {
+  colorFor, el, fmtFecha, fmtHa, fmtMes, icon, initials, parcelaRef, refLabel, toast, today,
+} from './util.js';
+
+const $ = (sel) => document.querySelector(sel);
+let config = { pueblos: [], titulares: [] };
+let vistaActual = 'mapa';
+let mapaIniciado = false;
+let version = '';
+
+// ============================================================================
+// Arranque
+// ============================================================================
+
+async function boot() {
+  a11y.apply(a11y.load(accounts.active()?.id));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => a11y.apply(a11y.load(accounts.active()?.id)));
+  registrarSW();
+  setUnauthorizedHandler(sesionCaducada);
+
+  const acc = accounts.active();
+  if (acc) return entrarEnApp(acc);
+
+  try {
+    const est = await api('/api/estado', { token: null });
+    version = est.version;
+    mostrarAuth(est.needs_setup ? 'setup' : 'login');
+  } catch {
+    mostrarAuth('login');
+    authError('No se puede conectar con el servidor. Comprueba la conexión.');
+  }
+}
+
+function registrarSW() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const nuevo = reg.installing;
+      nuevo?.addEventListener('statechange', () => {
+        if (nuevo.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('Hay una versión nueva de la aplicación.', {
+            timeout: 0, action: { label: 'Actualizar', run: () => nuevo.postMessage('skipWaiting') },
+          });
+        }
+      });
+    });
+  }).catch(() => {});
+  // Recargar solo al actualizar una versión (no en la primera instalación).
+  const habiaControlador = !!navigator.serviceWorker.controller;
+  let recargando = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (habiaControlador && !recargando) { recargando = true; location.reload(); }
+  });
+}
+
+// ============================================================================
+// Acceso (configuración inicial, entrar, añadir cuenta, sesión caducada)
+// ============================================================================
+
+let authMode = 'login';
+
+function mostrarAuth(mode, { username = '' } = {}) {
+  authMode = mode;
+  $('#app').hidden = true;
+  $('#auth-screen').hidden = false;
+  cerrarSheet();
+  const intro = {
+    setup: 'Primera vez: crea el usuario administrador.',
+    login: 'Entra con tu usuario y contraseña.',
+    add: 'Añade otra cuenta a este dispositivo.',
+    reauth: 'La sesión ha caducado. Vuelve a escribir la contraseña.',
+  }[mode];
+  $('#auth-intro').textContent = intro;
+  $('#auth-name-field').hidden = mode !== 'setup';
+  $('#auth-submit').textContent = mode === 'setup' ? 'Crear y entrar' : 'Entrar';
+  $('#auth-cancel').hidden = !(mode === 'add' || mode === 'reauth') || !accounts.list().some((a) => !a.expired);
+  $('#auth-pass').autocomplete = mode === 'setup' ? 'new-password' : 'current-password';
+  $('#auth-user').value = username;
+  $('#auth-pass').value = '';
+  authError('');
+  (username ? $('#auth-pass') : (mode === 'setup' ? $('#auth-display') : $('#auth-user'))).focus();
+}
+
+function authError(msg) { $('#auth-error').textContent = msg; }
+
+$('#auth-show').addEventListener('change', (e) => { $('#auth-pass').type = e.target.checked ? 'text' : 'password'; });
+$('#auth-cancel').addEventListener('click', () => {
+  const acc = accounts.list().find((a) => !a.expired);
+  if (acc) { accounts.setActive(acc.id); entrarEnApp(acc); }
+});
+
+$('#auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = $('#auth-user').value.trim().toLowerCase();
+  const password = $('#auth-pass').value;
+  if (!username || !password) return authError('Escribe el usuario y la contraseña.');
+  const btn = $('#auth-submit');
+  btn.disabled = true;
+  try {
+    const body = { username, password, device: dispositivo() };
+    if (authMode === 'setup') body.display_name = $('#auth-display').value.trim();
+    const res = await api(authMode === 'setup' ? '/api/setup' : '/api/login', { method: 'POST', body, token: null });
+    accounts.upsert(res.user, res.token);
+    $('#auth-show').checked = false;
+    $('#auth-pass').type = 'password';
+    await entrarEnApp(accounts.active());
+    toast(`Hola, ${res.user.display_name}`);
+  } catch (err) {
+    authError(err instanceof OfflineError ? 'No se puede conectar con el servidor.' : err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function dispositivo() {
+  const ua = navigator.userAgent;
+  const so = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac/i.test(ua) ? 'Mac' : 'Otro';
+  return `${so} · navegador`;
+}
+
+function sesionCaducada(acc) {
+  accounts.update(acc.id, { expired: true });
+  if (accounts.active()?.id === acc.id) {
+    toast('La sesión ha caducado. Vuelve a entrar para enviar los cambios.', { error: true, timeout: 7000 });
+    mostrarAuth('reauth', { username: acc.username });
+  }
+}
+
+// ============================================================================
+// Aplicación
+// ============================================================================
+
+async function entrarEnApp(acc) {
+  if (acc.expired) return mostrarAuth('reauth', { username: acc.username });
+  a11y.apply(a11y.load(acc.id));
+  await store.abrirCuenta(acc);
+  $('#auth-screen').hidden = true;
+  $('#app').hidden = false;
+  $('#avatar-btn').textContent = initials(acc.display_name);
+  $('#avatar-btn').setAttribute('aria-label', `Cuenta de ${acc.display_name} y ajustes`);
+  cargarConfig();
+  if (!mapaIniciado) {
+    mapa.init({ onSelectFeature: abrirRecinto, setHint: (t) => { $('#map-hint').textContent = t; } });
+    mapaIniciado = true;
+  }
+  mostrarVista(vistaActual);
+  renderTodo();
+  store.sincronizar().catch(() => {});
+  // Refrescar datos del usuario (nombre, permisos)
+  api('/api/me').then((r) => {
+    version = r.version;
+    accounts.update(acc.id, r.user);
+    Object.assign(store.currentUser(), r.user);
+    $('#avatar-btn').textContent = initials(r.user.display_name);
+  }).catch(() => {});
+}
+
+async function cargarConfig() {
+  const key = `tierras.config.${accounts.active()?.id}`;
+  try { config = JSON.parse(localStorage.getItem(key)) || config; } catch { /* nada */ }
+  try {
+    config = await api('/api/config');
+    localStorage.setItem(key, JSON.stringify(config));
+  } catch { /* sin conexión: se usa la copia guardada */ }
+}
+
+// ---- Pestañas ----
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => mostrarVista(t.dataset.view)));
+
+function mostrarVista(nombre) {
+  vistaActual = nombre;
+  for (const v of ['mapa', 'tierras', 'notas']) $(`#view-${v}`).hidden = v !== nombre;
+  document.querySelectorAll('.tab').forEach((t) => {
+    if (t.dataset.view === nombre) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
+  });
+  if (nombre === 'mapa') setTimeout(() => mapa.invalidate(), 50); else cerrarSheet();
+}
+
+// ---- Estado de sincronización ----
+function renderEstado() {
+  const s = store.getState();
+  const chip = $('#sync-chip');
+  chip.classList.toggle('offline', !s.online);
+  if (s.sincronizando) chip.textContent = '⟳ Enviando…';
+  else if (!s.online) chip.textContent = s.pendientes ? `Sin conexión · ${s.pendientes} pendiente${s.pendientes > 1 ? 's' : ''}` : 'Sin conexión';
+  else if (s.pendientes) chip.textContent = `${s.pendientes} por enviar`;
+  else chip.textContent = '✓ Al día';
+  chip.setAttribute('aria-label', `${chip.textContent}. Tocar para sincronizar ahora`);
+}
+
+$('#sync-chip').addEventListener('click', async () => {
+  try {
+    await store.sincronizar();
+    toast('Todo enviado y actualizado.');
+  } catch (e) {
+    toast(e instanceof OfflineError ? 'Sin conexión. Se enviará cuando vuelva la cobertura.' : e.message, { error: !(e instanceof OfflineError) });
+  }
+});
+
+store.events.addEventListener('status', renderEstado);
+store.events.addEventListener('change', () => renderTodo());
+store.events.addEventListener('rechazados', () => toast('Algún cambio no se ha podido guardar (falta de permisos o datos no válidos).', { error: true }));
+
+function renderTodo() {
+  renderEstado();
+  renderTierras();
+  renderNotas();
+  refrescarSheet();
+}
+
+// ============================================================================
+// Agrupar recintos marcados en "tierras" (parcelas SIGPAC)
+// ============================================================================
+
+function grupos() {
+  const map = new Map();
+  for (const p of store.parcelasActivas()) {
+    const ref = parcelaRef(p.props);
+    if (!map.has(ref)) map.set(ref, { ref, recintos: [], ha: 0 });
+    const g = map.get(ref);
+    g.recintos.push(p);
+    g.ha += p.ha || 0;
+  }
+  for (const g of map.values()) {
+    g.recintos.sort((a, b) => a.props.recinto - b.props.recinto);
+    const first = g.recintos[0];
+    g.nombre = g.recintos.find((r) => r.nombre)?.nombre || '';
+    g.titular = first.titular;
+    g.pueblo = first.pueblo || puebloDe(first.props);
+    g.props = first.props;
+    g.keys = new Set(g.recintos.map((r) => r.key));
+  }
+  return [...map.values()];
+}
+
+function nombreGrupo(g) {
+  return g.nombre || refLabel(g.props);
+}
+
+function puebloDe(props) {
+  const p = config.pueblos.find((x) => x.provincia === props.provincia && x.municipio === props.municipio
+    && (x.agregado === null || x.agregado === props.agregado));
+  return p?.nombre || `Municipio ${props.municipio}`;
+}
+
+function grupoDeKey(key) {
+  return grupos().find((g) => g.keys.has(key)) || null;
+}
+
+function nombreTierra(key) {
+  if (!key) return 'General';
+  const g = grupoDeKey(key);
+  if (g) return nombreGrupo(g);
+  const p = store.getState().parcelas.get(key);
+  return p ? `${p.nombre || refLabel(p.props)} (ya no marcada)` : 'Tierra ya no marcada';
+}
+
+// ============================================================================
+// Mapa: hoja inferior al tocar un recinto
+// ============================================================================
+
+let sheetFeature = null;
+
+function abrirRecinto(feature) {
+  sheetFeature = feature;
+  mapa.resaltar([feature], { zoom: false });
+  renderSheet();
+}
+
+function refrescarSheet() {
+  if (!$('#sheet').hidden && sheetFeature) renderSheet();
+}
+
+function renderSheet() {
+  const f = sheetFeature;
+  const p = f.properties;
+  const mia = store.getState().parcelas.get(f.id);
+  const esMia = mia && !mia.deleted;
+  const body = $('#sheet-body');
+  body.replaceChildren();
+  const puebloTxt = esMia ? (mia.pueblo || puebloDe(p)) : puebloDe(p);
+
+  if (esMia) {
+    const g = grupoDeKey(f.id);
+    const notas = store.notasVisibles().filter((n) => g?.keys.has(n.parcela_key));
+    body.append(
+      el('h2', { id: 'sheet-title', text: mia.nombre || refLabel(p) }),
+      el('p', { class: 'muted' }, `${puebloTxt} · ${refLabel(p)} · Recinto ${p.recinto}`),
+      el('dl', { class: 'kv' },
+        el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(mia.ha) }),
+        el('dt', { text: 'Titular' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorFor(mia.titular || mia.pueblo)}` }), ' ', mia.titular || '—'),
+        el('dt', { text: 'Notas' }), el('dd', { text: String(notas.length) })),
+      el('div', { class: 'btn-row' },
+        el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: f.id }) }),
+        g ? el('button', { class: 'btn', type: 'button', text: 'Ver la tierra', onclick: () => abrirTierra(g.ref) }) : null),
+    );
+  } else {
+    const hermanos = mapa.recintosDeParcela(parcelaRef(p), parcelaRef)
+      .filter((x) => !store.getState().parcelas.get(x.id) || store.getState().parcelas.get(x.id).deleted);
+    body.append(
+      el('h2', { id: 'sheet-title', text: `${refLabel(p)} · Recinto ${p.recinto}` }),
+      el('p', { class: 'muted' }, `${puebloTxt} · ${fmtHa(p.ha)}`),
+      el('dl', { class: 'kv' },
+        el('dt', { text: 'Referencia' }),
+        el('dd', { text: `Prov. ${p.provincia} · Mun. ${p.municipio} · Agr. ${p.agregado} · Zona ${p.zona}` }),
+        p.pendiente_media != null ? el('dt', { text: 'Pendiente media' }) : null,
+        p.pendiente_media != null ? el('dd', { text: `${p.pendiente_media} %` }) : null),
+      el('div', { class: 'btn-row' },
+        el('button', { class: 'btn btn-primary', type: 'button', text: 'Es mía', onclick: () => dialogoMarcar([f]) }),
+        hermanos.length > 1
+          ? el('button', { class: 'btn', type: 'button', text: `Marcar toda la parcela (${hermanos.length} recintos)`, onclick: () => dialogoMarcar(hermanos) })
+          : null),
+    );
+  }
+  $('#sheet').hidden = false;
+}
+
+function cerrarSheet() {
+  $('#sheet').hidden = true;
+  sheetFeature = null;
+  if (mapaIniciado) mapa.limpiarResaltado();
+}
+$('.sheet-close').addEventListener('click', cerrarSheet);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#dialog').open) cerrarSheet(); });
+
+// ============================================================================
+// Diálogos
+// ============================================================================
+
+const dialog = $('#dialog');
+let onDialogClose = null;
+
+function abrirDialogo(titulo, ...contenido) {
+  $('#dialog-title').textContent = titulo;
+  $('#dialog-body').replaceChildren(...contenido.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  if (!dialog.open) dialog.showModal();
+  const first = $('#dialog-body').querySelector('input:not([type=checkbox]), select, textarea');
+  if (first && !matchMedia('(pointer: coarse)').matches) first.focus();
+  return dialog;
+}
+function cerrarDialogo() {
+  if (dialog.open) dialog.close();
+}
+dialog.addEventListener('close', () => { const fn = onDialogClose; onDialogClose = null; fn?.(); });
+$('#dialog-close').addEventListener('click', cerrarDialogo);
+dialog.addEventListener('click', (e) => { if (e.target === dialog) cerrarDialogo(); });
+
+function confirmar(texto, { ok = 'Sí', peligro = false } = {}) {
+  return new Promise((resolve) => {
+    let resultado = false;
+    abrirDialogo('¿Seguro?',
+      el('p', { text: texto }),
+      el('div', { class: 'btn-row' },
+        el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
+        el('button', { class: `btn ${peligro ? 'btn-danger' : 'btn-primary'}`, type: 'button', text: ok, onclick: () => { resultado = true; cerrarDialogo(); } })));
+    onDialogClose = () => resolve(resultado);
+  });
+}
+
+function campo(label, input, ayuda) {
+  return el('label', { class: 'field' }, el('span', { text: label }), input, ayuda ? el('small', { text: ayuda }) : null);
+}
+
+function titularesSugeridos() {
+  const set = new Set(config.titulares);
+  for (const p of store.parcelasActivas()) if (p.titular) set.add(p.titular);
+  const u = store.currentUser();
+  if (u) set.add(u.display_name);
+  return [...set];
+}
+
+function inputTitular(valor) {
+  const id = `titulares-${Math.random().toString(36).slice(2)}`;
+  const input = el('input', { list: id, maxlength: 60, autocomplete: 'off' });
+  input.value = valor;
+  const dl = el('datalist', { id }, titularesSugeridos().map((t) => el('option', { value: t })));
+  return [input, dl];
+}
+
+// ---- Marcar como mía ----
+function dialogoMarcar(features) {
+  const p = features[0].properties;
+  const nombre = el('input', { maxlength: 80, placeholder: 'Por ejemplo: La Hoya, El Monte…' });
+  const ultimo = localStorage.getItem('tierras.ultimoTitular') || store.currentUser()?.display_name || '';
+  const [titular, dl] = inputTitular(ultimo);
+  const total = features.reduce((s, f) => s + (f.properties.ha || 0), 0);
+  const form = el('form', {},
+    el('p', {}, `${puebloDe(p)} · ${refLabel(p)} · ${features.length > 1 ? `${features.length} recintos` : `Recinto ${p.recinto}`} · ${fmtHa(total)}`),
+    campo('Nombre de la tierra (opcional)', nombre),
+    campo('Titular', titular, 'De quién es. Cada titular sale de un color en el mapa.'), dl,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar como mía' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    localStorage.setItem('tierras.ultimoTitular', titular.value.trim());
+    for (const f of features) {
+      await store.marcarParcela(f, { nombre: nombre.value.trim(), titular: titular.value.trim(), pueblo: puebloDe(f.properties) });
+    }
+    cerrarDialogo();
+    toast(features.length > 1 ? `${features.length} recintos marcados como tuyos.` : 'Tierra marcada como tuya.');
+  });
+  abrirDialogo('Marcar como mía', form);
+}
+
+// ============================================================================
+// Buscar por polígono y parcela
+// ============================================================================
+
+$('#btn-buscar').addEventListener('click', dialogoBuscar);
+
+function dialogoBuscar() {
+  if (!config.pueblos.length) {
+    abrirDialogo('Buscar', el('p', { text: 'No hay pueblos configurados. El administrador puede añadirlos en el menú de la cuenta.' }));
+    return;
+  }
+  const ultimo = localStorage.getItem('tierras.ultimoPueblo');
+  const pueblo = el('select', {}, config.pueblos.map((p) => el('option', { value: p.id, text: p.nombre, selected: p.id === ultimo })));
+  const pol = el('input', { type: 'number', inputmode: 'numeric', min: 1, required: true });
+  const par = el('input', { type: 'number', inputmode: 'numeric', min: 1 });
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const resultados = el('div');
+  const btn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Buscar' });
+  const form = el('form', {},
+    campo('Pueblo', pueblo),
+    el('div', { class: 'row-2' }, campo('Polígono', pol), campo('Parcela', par, 'Opcional')),
+    error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Ir al pueblo', onclick: () => irAPueblo(pueblo.value, error) }),
+      btn),
+    resultados);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    resultados.replaceChildren();
+    if (!pol.value) { error.textContent = 'Escribe al menos el polígono.'; return; }
+    localStorage.setItem('tierras.ultimoPueblo', pueblo.value);
+    btn.disabled = true; btn.textContent = 'Buscando…';
+    try {
+      const q = new URLSearchParams({ pueblo: pueblo.value, poligono: pol.value });
+      if (par.value) q.set('parcela', par.value);
+      const fc = await api(`/api/sigpac/buscar?${q}`, { timeout: 90000 });
+      if (!fc.features.length) { error.textContent = 'No se ha encontrado. Revisa el polígono y la parcela.'; return; }
+      await store.guardarRecintos(fc.features);
+      // Si hay varios agregados/zonas (pueblos agregados), se deja elegir.
+      const porGrupo = new Map();
+      for (const f of fc.features) {
+        const k = par.value ? parcelaRef(f.properties) : `${f.properties.agregado}-${f.properties.zona}`;
+        if (!porGrupo.has(k)) porGrupo.set(k, []);
+        porGrupo.get(k).push(f);
+      }
+      if (porGrupo.size === 1) { mostrarResultado(fc.features); return; }
+      resultados.append(el('h3', { text: 'Hay varias coincidencias' }),
+        el('p', { class: 'muted', text: 'El municipio tiene pueblos agregados. Elige cuál:' }),
+        el('div', {}, [...porGrupo.values()].map((fs) => {
+          const p = fs[0].properties;
+          return el('button', { class: 'list-item', type: 'button', onclick: () => mostrarResultado(fs) },
+            el('span', { class: 'grow' }, el('span', { class: 'title', text: `Agregado ${p.agregado} · Zona ${p.zona}` }),
+              el('span', { class: 'sub', text: `${fs.length} recinto${fs.length > 1 ? 's' : ''}` })),
+            el('span', { class: 'chev', text: '›' }));
+        })));
+    } catch (err) {
+      error.textContent = err instanceof OfflineError ? 'Sin conexión: la búsqueda necesita internet.' : err.message;
+    } finally {
+      btn.disabled = false; btn.textContent = 'Buscar';
+    }
+  });
+  abrirDialogo('Buscar tierra', form);
+}
+
+function mostrarResultado(features) {
+  cerrarDialogo();
+  mostrarVista('mapa');
+  setTimeout(() => {
+    mapa.resaltar(features);
+    if (features.length === 1) abrirRecinto(features[0]);
+    else toast(`${features.length} recintos encontrados. Toca uno para marcarlo.`);
+  }, 80);
+}
+
+async function irAPueblo(id, error) {
+  try {
+    const c = await api(`/api/sigpac/pueblo/${encodeURIComponent(id)}`, { timeout: 60000 });
+    cerrarDialogo();
+    mostrarVista('mapa');
+    mapa.irA(c.lat, c.lon, 15);
+  } catch (err) {
+    error.textContent = err instanceof OfflineError ? 'Sin conexión.' : err.message;
+  }
+}
+
+// ---- GPS y capa ----
+$('#btn-gps').addEventListener('click', () => {
+  const on = mapa.toggleGPS((msg) => { toast(msg, { error: true }); $('#btn-gps').setAttribute('aria-pressed', 'false'); });
+  $('#btn-gps').setAttribute('aria-pressed', String(on));
+});
+$('#btn-capa').addEventListener('click', () => {
+  const siguiente = mapa.toggleBase();
+  $('#capa-label').textContent = siguiente === 'foto' ? 'Foto' : 'Mapa';
+});
+
+// ============================================================================
+// Mis tierras
+// ============================================================================
+
+let filtroTierras = '';
+
+function renderTierras() {
+  const cont = $('#tierras-content');
+  const gs = grupos();
+  const totalHa = gs.reduce((s, g) => s + g.ha, 0);
+  cont.replaceChildren();
+  if (!gs.length) {
+    cont.append(el('div', { class: 'empty' },
+      icon(['M3 20h18', 'M5 20V9l7-5 7 5v11']),
+      el('h2', { text: 'Todavía no hay tierras marcadas' }),
+      el('p', { text: 'Ve al Mapa, busca la tierra (o acércate y tócala) y pulsa «Es mía».' }),
+      el('button', { class: 'btn btn-primary', type: 'button', text: 'Ir al mapa', onclick: () => mostrarVista('mapa') })));
+    return;
+  }
+  cont.append(el('div', { class: 'card summary' },
+    el('div', {}, el('div', { class: 'big', text: fmtHa(totalHa) }), el('div', { class: 'muted', text: 'en total' })),
+    el('div', {}, el('div', { class: 'big', text: String(gs.length) }), el('div', { class: 'muted', text: gs.length === 1 ? 'tierra' : 'tierras' }))));
+
+  if (gs.length > 8) {
+    const buscar = el('input', { type: 'search', placeholder: 'Buscar por nombre, pueblo o polígono', value: filtroTierras });
+    buscar.addEventListener('input', () => {
+      filtroTierras = buscar.value;
+      const pos = buscar.selectionStart;
+      renderTierras();
+      const nuevo = $('#tierras-content input[type=search]');
+      nuevo.focus(); nuevo.setSelectionRange(pos, pos);
+    });
+    cont.append(campo('Buscar', buscar));
+  }
+  const f = filtroTierras.trim().toLowerCase();
+  const visibles = gs.filter((g) => !f || `${nombreGrupo(g)} ${g.pueblo} ${g.titular} ${g.props.poligono} ${g.props.parcela}`.toLowerCase().includes(f));
+  const porPueblo = new Map();
+  for (const g of visibles) {
+    if (!porPueblo.has(g.pueblo)) porPueblo.set(g.pueblo, []);
+    porPueblo.get(g.pueblo).push(g);
+  }
+  const notas = store.notasVisibles();
+  for (const [pueblo, lista] of [...porPueblo].sort((a, b) => a[0].localeCompare(b[0], 'es'))) {
+    const haPueblo = lista.reduce((s, g) => s + g.ha, 0);
+    cont.append(el('h2', { class: 'group-title', text: `${pueblo} · ${fmtHa(haPueblo)}` }));
+    const ul = el('ul', { class: 'list' });
+    lista.sort((a, b) => a.props.poligono - b.props.poligono || a.props.parcela - b.props.parcela);
+    for (const g of lista) {
+      const n = notas.filter((x) => g.keys.has(x.parcela_key)).length;
+      const pend = g.recintos.some((r) => r._pend);
+      ul.append(el('li', {}, el('button', { class: 'list-item', type: 'button', onclick: () => abrirTierra(g.ref) },
+        el('span', { class: 'dot', style: `background:${colorFor(g.titular || g.pueblo)}` }),
+        el('span', { class: 'grow' },
+          el('span', { class: 'title', text: nombreGrupo(g) }),
+          el('span', { class: 'sub' }, [g.nombre ? refLabel(g.props) : null, g.recintos.length > 1 ? `${g.recintos.length} recintos` : null,
+            g.titular || null, n ? `${n} nota${n > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '),
+          pend ? ' ' : null, pend ? el('span', { class: 'badge pend', text: 'por enviar' }) : null)),
+        el('span', { class: 'right', text: fmtHa(g.ha) }),
+        el('span', { class: 'chev', 'aria-hidden': 'true', text: '›' }))));
+    }
+    cont.append(ul);
+  }
+}
+
+function abrirTierra(ref) {
+  const g = grupos().find((x) => x.ref === ref);
+  if (!g) { cerrarDialogo(); return; }
+  cerrarSheet();
+  const notas = store.notasVisibles().filter((n) => g.keys.has(n.parcela_key));
+  abrirDialogo(nombreGrupo(g),
+    el('p', { class: 'muted' }, `${g.pueblo} · ${refLabel(g.props)}`),
+    el('dl', { class: 'kv' },
+      el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(g.ha) }),
+      el('dt', { text: 'Titular' }), el('dd', { text: g.titular || '—' }),
+      el('dt', { text: 'Recintos' }), el('dd', { text: g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ') })),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: g.recintos[0].key }) }),
+      el('button', { class: 'btn', type: 'button', text: 'Ver en el mapa', onclick: () => { cerrarDialogo(); mostrarVista('mapa'); setTimeout(() => mapa.verParcelas(g.recintos), 80); } })),
+    el('h3', { text: `Notas (${notas.length})`, style: 'margin-top:1.25rem' }),
+    notas.length ? el('div', {}, notas.map(tarjetaNota)) : el('p', { class: 'muted', text: 'Sin notas todavía.' }),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre o titular', onclick: () => editarTierra(g) }),
+      el('button', { class: 'btn btn-danger', type: 'button', text: 'Ya no es mía', onclick: () => quitarTierra(g) })));
+}
+
+function editarTierra(g) {
+  const nombre = el('input', { maxlength: 80, value: g.nombre });
+  const [titular, dl] = inputTitular(g.titular);
+  const form = el('form', {},
+    campo('Nombre de la tierra', nombre), campo('Titular', titular), dl,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => abrirTierra(g.ref) }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    for (const r of g.recintos) await store.editarParcela(r.key, { nombre: nombre.value.trim(), titular: titular.value.trim() });
+    toast('Guardado.');
+    abrirTierra(g.ref);
+  });
+  abrirDialogo('Editar tierra', form);
+}
+
+async function quitarTierra(g) {
+  const ok = await confirmar(`«${nombreGrupo(g)}» dejará de estar marcada como tuya. Las notas no se borran.`, { ok: 'Sí, quitar', peligro: true });
+  if (!ok) return abrirTierra(g.ref);
+  for (const r of g.recintos) await store.desmarcarParcela(r.key);
+  toast('Tierra quitada.');
+}
+
+// ============================================================================
+// Notas
+// ============================================================================
+
+let filtroNotas = '';
+
+function tarjetaNota(n) {
+  const editable = store.puedeEditar(n);
+  return el('button', { class: 'card nota', type: 'button', onclick: () => (editable ? editarNota(n) : verNota(n)) },
+    el('div', { class: 'nota-head' },
+      el('span', { class: 'nota-fecha', text: fmtFecha(n.fecha) }),
+      el('span', { class: 'nota-tierra', text: nombreTierra(n.parcela_key) }),
+      n._pend ? el('span', { class: 'badge pend', text: 'por enviar' }) : null),
+    el('p', { class: 'nota-texto', text: n.texto.length > 400 ? `${n.texto.slice(0, 400)}…` : n.texto }),
+    el('div', { class: 'nota-autor', text: `Escrita por ${n.author_name}` }));
+}
+
+function renderNotas() {
+  const cont = $('#notas-content');
+  cont.replaceChildren();
+  const todas = store.notasVisibles();
+  const gs = grupos();
+  if (todas.length) {
+    const sel = el('select', {},
+      el('option', { value: '', text: 'Todas las tierras' }),
+      el('option', { value: '__general', text: 'Solo generales', selected: filtroNotas === '__general' }),
+      gs.map((g) => el('option', { value: g.ref, text: nombreGrupo(g), selected: filtroNotas === g.ref })));
+    sel.addEventListener('change', () => { filtroNotas = sel.value; renderNotas(); });
+    cont.append(el('div', { class: 'toolbar' }, campo('Ver notas de', sel)));
+  }
+  let lista = todas;
+  if (filtroNotas === '__general') lista = todas.filter((n) => !n.parcela_key);
+  else if (filtroNotas) {
+    const g = gs.find((x) => x.ref === filtroNotas);
+    lista = g ? todas.filter((n) => g.keys.has(n.parcela_key)) : todas;
+  }
+  if (!lista.length) {
+    cont.append(el('div', { class: 'empty' },
+      icon(['M6 3h9l4 4v14H6z', 'M14 3v5h5M9 13h7M9 17h5']),
+      el('h2', { text: todas.length ? 'No hay notas con ese filtro' : 'Todavía no hay notas' }),
+      el('p', { text: 'Apunta lo que haces en el campo: siembras, abonados, tratamientos, cosechas…' })));
+    return;
+  }
+  let mes = '';
+  for (const n of lista) {
+    const m = n.fecha.slice(0, 7);
+    if (m !== mes) { mes = m; cont.append(el('h2', { class: 'group-title', text: fmtMes(n.fecha) })); }
+    cont.append(tarjetaNota(n));
+  }
+}
+
+$('#btn-nueva-nota').addEventListener('click', () => editarNota({}));
+
+function selectorTierra(valor) {
+  const gs = grupos().sort((a, b) => a.pueblo.localeCompare(b.pueblo, 'es') || nombreGrupo(a).localeCompare(nombreGrupo(b), 'es'));
+  const actualGrupo = valor ? grupoDeKey(valor) : null;
+  const sel = el('select', {}, el('option', { value: '', text: 'General (sin tierra concreta)' }));
+  const porPueblo = new Map();
+  for (const g of gs) { if (!porPueblo.has(g.pueblo)) porPueblo.set(g.pueblo, []); porPueblo.get(g.pueblo).push(g); }
+  for (const [pueblo, lista] of porPueblo) {
+    sel.append(el('optgroup', { label: pueblo }, lista.map((g) => el('option', {
+      value: g.recintos[0].key, text: `${nombreGrupo(g)} (${fmtHa(g.ha)})`, selected: actualGrupo?.ref === g.ref,
+    }))));
+  }
+  if (valor && !actualGrupo) sel.append(el('option', { value: valor, text: nombreTierra(valor), selected: true }));
+  return sel;
+}
+
+function editarNota(n) {
+  const nueva = !n.id;
+  const tierra = selectorTierra(n.parcela_key);
+  const fecha = el('input', { type: 'date', value: n.fecha || today(), max: '2100-12-31', required: true });
+  const texto = el('textarea', { maxlength: 5000, placeholder: 'Qué se ha hecho: labor, producto, cantidad, máquina, observaciones…' });
+  texto.value = n.texto || '';
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const form = el('form', {},
+    campo('Tierra', tierra), campo('Fecha', fecha),
+    campo('Nota', texto, 'Consejo: en el móvil puedes dictar con el micrófono del teclado.'),
+    error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar nota' })),
+    nueva ? null : el('div', { class: 'btn-row' },
+      el('button', { class: 'btn btn-danger', type: 'button', text: 'Borrar nota', onclick: async () => {
+        if (await confirmar('La nota se borrará para todos.', { ok: 'Sí, borrar', peligro: true })) {
+          await store.borrarNota(n.id);
+          toast('Nota borrada.');
+        } else editarNota(n);
+      } })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!texto.value.trim()) { error.textContent = 'Escribe algo en la nota.'; return; }
+    if (!fecha.value) { error.textContent = 'Pon la fecha.'; return; }
+    await store.guardarNota({ id: n.id, parcela_key: tierra.value || null, fecha: fecha.value, texto: texto.value.trim() });
+    cerrarDialogo();
+    toast(store.getState().online ? 'Nota guardada.' : 'Nota guardada en el móvil. Se enviará cuando haya cobertura.');
+  });
+  abrirDialogo(nueva ? 'Nueva nota' : 'Editar nota', form);
+  if (nueva) setTimeout(() => texto.focus(), 50);
+}
+
+function verNota(n) {
+  abrirDialogo('Nota',
+    el('p', { class: 'nota-head' }, el('span', { class: 'nota-fecha', text: fmtFecha(n.fecha) }), ' ',
+      el('span', { class: 'nota-tierra', text: nombreTierra(n.parcela_key) })),
+    el('p', { class: 'nota-texto', text: n.texto }),
+    el('p', { class: 'nota-autor', text: `Escrita por ${n.author_name}. Solo quien la escribió puede cambiarla.` }),
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cerrar', onclick: cerrarDialogo })));
+}
+
+// ============================================================================
+// Menú de cuenta
+// ============================================================================
+
+$('#avatar-btn').addEventListener('click', menuCuenta);
+
+function menuCuenta() {
+  const actual = accounts.active();
+  const lista = accounts.list();
+  const u = store.currentUser();
+  const item = (texto, fn, cls = 'btn') => el('li', {}, el('button', { class: `${cls} btn-block`, type: 'button', text: texto, onclick: fn, style: 'margin-bottom:0.5rem;justify-content:flex-start' }));
+  abrirDialogo('Cuenta y ajustes',
+    el('h3', { text: 'Cuentas en este dispositivo' }),
+    el('ul', { class: 'list' }, lista.map((a) => el('li', {}, el('button', {
+      class: `list-item account${a.id === actual?.id ? ' active' : ''}`, type: 'button',
+      'aria-current': a.id === actual?.id ? 'true' : null,
+      onclick: () => cambiarCuenta(a),
+    },
+    el('span', { class: 'avatar', 'aria-hidden': 'true', text: initials(a.display_name), style: 'display:grid;place-items:center' }),
+    el('span', { class: 'grow' }, el('span', { class: 'title', text: a.display_name }),
+      el('span', { class: 'sub', text: a.expired ? 'Sesión caducada · tocar para entrar' : (a.id === actual?.id ? 'En uso' : `@${a.username}`) })),
+    a.id === actual?.id ? el('span', { class: 'right', text: '✓' }) : null)))),
+    el('ul', { class: 'menu' },
+      item('＋ Añadir otra cuenta', () => { cerrarDialogo(); mostrarAuth('add'); })),
+    el('h3', { text: 'Ajustes' }),
+    el('ul', { class: 'menu' },
+      item('Accesibilidad (tamaño de letra, contraste…)', dialogoAccesibilidad),
+      item('Usar sin conexión (descargar mapas)', dialogoOffline),
+      item('Cambiar mi nombre o contraseña', dialogoPerfil),
+      u?.is_admin ? item('Usuarios', dialogoUsuarios) : null,
+      u?.is_admin ? item('Pueblos y titulares', dialogoPueblos) : null,
+      item('Acerca de', dialogoAcercaDe)),
+    el('ul', { class: 'menu' },
+      item(`Cerrar sesión de ${actual?.display_name || ''}`, cerrarSesion, 'btn btn-danger')));
+}
+
+async function cambiarCuenta(a) {
+  cerrarDialogo();
+  if (a.id === accounts.active()?.id && !a.expired) return;
+  accounts.setActive(a.id);
+  if (a.expired) return mostrarAuth('reauth', { username: a.username });
+  await entrarEnApp(a);
+  toast(`Ahora estás como ${a.display_name}.`);
+}
+
+async function cerrarSesion() {
+  const acc = accounts.active();
+  const pendientes = store.getState().pendientes;
+  const aviso = pendientes
+    ? `Hay ${pendientes} cambio(s) sin enviar que se perderán si cierras la sesión ahora. ¿Cerrar igualmente?`
+    : `Se cerrará la sesión de ${acc.display_name} en este dispositivo.`;
+  if (!(await confirmar(aviso, { ok: 'Cerrar sesión', peligro: pendientes > 0 }))) return menuCuenta();
+  try { await api('/api/logout', { method: 'POST' }); } catch { /* da igual si no hay conexión */ }
+  store.cerrarCuenta();
+  await store.borrarDatosCuenta(acc.id);
+  accounts.remove(acc.id);
+  const siguiente = accounts.active();
+  if (siguiente) await entrarEnApp(siguiente); else mostrarAuth('login');
+}
+
+// ---- Accesibilidad ----
+function dialogoAccesibilidad() {
+  const uid = accounts.active()?.id;
+  const prefs = a11y.load(uid);
+  const grupo = (titulo, clave, ayuda) => {
+    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': titulo }, a11y.OPTIONS[clave].map(([valor, texto]) => {
+      const b = el('button', { class: 'btn', type: 'button', text: texto, 'aria-pressed': String(prefs[clave] === valor) });
+      b.addEventListener('click', () => {
+        prefs[clave] = valor;
+        a11y.save(uid, prefs);
+        seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      });
+      return b;
+    }));
+    return [el('h3', { text: titulo }), ayuda ? el('p', { class: 'muted', text: ayuda }) : null, seg];
+  };
+  const check = (texto, clave) => {
+    const input = el('input', { type: 'checkbox', checked: prefs[clave] });
+    input.addEventListener('change', () => { prefs[clave] = input.checked; a11y.save(uid, prefs); });
+    return el('label', { class: 'check' }, input, el('span', { text: texto }));
+  };
+  abrirDialogo('Accesibilidad',
+    el('div', { class: 'preview' }, el('strong', { text: 'Texto de ejemplo. ' }), 'Así se verán las notas y los botones.'),
+    ...grupo('Tamaño de letra', 'text', '«Como el sistema» usa el tamaño de letra que tengas puesto en el móvil.'),
+    ...grupo('Tema', 'theme'),
+    ...grupo('Contraste', 'contrast'),
+    ...grupo('Animaciones', 'motion'),
+    check('Botones más grandes', 'big'),
+    check('Letra en negrita', 'bold'),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Volver a lo del sistema', onclick: () => { a11y.save(uid, { ...a11y.DEFAULTS }); dialogoAccesibilidad(); } }),
+      el('button', { class: 'btn btn-primary', type: 'button', text: 'Hecho', onclick: cerrarDialogo })));
+}
+
+// ---- Sin conexión ----
+async function dialogoOffline() {
+  if (!offline.disponible()) {
+    abrirDialogo('Usar sin conexión',
+      el('p', { text: 'Para guardar mapas en el móvil hay que entrar por la dirección segura (https://…), no por la dirección de casa.' }),
+      el('p', { class: 'muted', text: 'Las notas sí se guardan en el móvil y se envían después aunque no haya cobertura.' }));
+    return;
+  }
+  const [zonas, esp] = await Promise.all([offline.zonas(), offline.espacio()]);
+  const detalle = el('input', { type: 'checkbox' });
+  const info = el('p', { class: 'muted' });
+  const progreso = el('progress', { max: 100, value: 0, hidden: true });
+  const estado = el('p', { role: 'status' });
+  let ctrl = null;
+
+  const btnMias = el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar alrededor de mis tierras' });
+  const btnZona = el('button', { class: 'btn', type: 'button', text: 'Descargar la zona que veo en el mapa' });
+  const btnCancelar = el('button', { class: 'btn btn-danger', type: 'button', text: 'Cancelar descarga', hidden: true });
+
+  const lanzar = async (plan, nombre) => {
+    if (!plan) { estado.textContent = 'Primero marca alguna tierra.'; return; }
+    const est = offline.estimar(plan.tiles);
+    if (est.demasiadas) { estado.textContent = `Es demasiado grande (${est.n} teselas). Acerca más el mapa o quita «más detalle».`; return; }
+    if (!(await confirmarEnLinea(estado, `Se descargarán unos ${est.mb} MB. Mejor con wifi.`))) return;
+    ctrl = new AbortController();
+    btnMias.disabled = btnZona.disabled = true;
+    btnCancelar.hidden = false; progreso.hidden = false;
+    const res = await offline.descargar(plan, nombre, {
+      signal: ctrl.signal,
+      onProgress: (h, t) => { progreso.value = Math.round((h / t) * 100); estado.textContent = `Descargando… ${progreso.value} %`; },
+    });
+    btnMias.disabled = btnZona.disabled = false;
+    btnCancelar.hidden = true; progreso.hidden = true;
+    if (res.cancelado) estado.textContent = 'Descarga cancelada.';
+    else if (res.fallos) estado.textContent = `Descarga terminada con ${res.fallos} fallos. Puedes repetirla para completarla.`;
+    else { estado.textContent = ''; toast('Zona descargada. Ya puedes usarla sin cobertura.'); dialogoOffline(); }
+  };
+
+  btnMias.addEventListener('click', () => lanzar(offline.planMisTierras(store.parcelasActivas(), detalle.checked), 'Alrededor de mis tierras'));
+  btnZona.addEventListener('click', () => {
+    const m = mapa.getMap();
+    if (m.getZoom() < 13) { estado.textContent = 'Acerca más el mapa antes de descargar la zona que ves.'; return; }
+    const b = m.getBounds();
+    lanzar(offline.planZona([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], detalle.checked), `Zona del mapa`);
+  });
+  btnCancelar.addEventListener('click', () => ctrl?.abort());
+
+  if (esp) info.textContent = `Espacio usado por la app: ${esp.usadoMB} MB · libre en el móvil: ${esp.libreMB > 10240 ? 'más de 10 GB' : `${esp.libreMB} MB`}`;
+  abrirDialogo('Usar sin conexión',
+    el('p', { text: 'Descarga la foto aérea y los recintos para verlos donde no hay cobertura. Las notas que apuntes sin conexión se envían solas al volver la cobertura.' }),
+    el('label', { class: 'check' }, detalle, el('span', { text: 'Más detalle al acercar (ocupa unas 4 veces más)' })),
+    el('div', { class: 'btn-row' }, btnMias, btnZona, btnCancelar),
+    progreso, estado, info,
+    el('h3', { text: 'Zonas descargadas' }),
+    zonas.length ? el('ul', { class: 'list' }, zonas.map((z) => el('li', { class: 'card' },
+      el('strong', { text: z.nombre }), el('br'),
+      el('span', { class: 'muted', text: `${new Date(z.fecha).toLocaleDateString('es-ES')} · ${z.teselas} teselas` }))))
+      : el('p', { class: 'muted', text: 'Ninguna todavía.' }),
+    zonas.length ? el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-danger', type: 'button', text: 'Borrar todos los mapas descargados', onclick: async () => {
+      if (await confirmar('Se borrarán los mapas guardados en este móvil. Las tierras y notas no se tocan.', { ok: 'Sí, borrar', peligro: true })) {
+        await offline.borrarTodo();
+        toast('Mapas borrados.');
+      }
+      dialogoOffline();
+    } })) : null);
+}
+
+function confirmarEnLinea(zona, texto) {
+  return new Promise((resolve) => {
+    const caja = el('div', { class: 'banner' }, el('p', { text: texto }),
+      el('div', { class: 'btn-row' },
+        el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => { caja.remove(); resolve(false); } }),
+        el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar', onclick: () => { caja.remove(); resolve(true); } })));
+    zona.replaceChildren(caja);
+  });
+}
+
+// ---- Perfil ----
+function dialogoPerfil() {
+  const u = store.currentUser();
+  const nombre = el('input', { maxlength: 60, value: u.display_name, autocomplete: 'name' });
+  const actual = el('input', { type: 'password', autocomplete: 'current-password' });
+  const nueva = el('input', { type: 'password', autocomplete: 'new-password', minlength: 8 });
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const fNombre = el('form', {}, campo('Tu nombre', nombre),
+    el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar nombre' }));
+  fNombre.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('/api/me', { method: 'PUT', body: { display_name: nombre.value } });
+      accounts.update(u.id, r.user); Object.assign(u, r.user);
+      $('#avatar-btn').textContent = initials(r.user.display_name);
+      toast('Nombre cambiado.');
+    } catch (err) { error.textContent = err.message; }
+  });
+  const fPass = el('form', {}, campo('Contraseña actual', actual), campo('Contraseña nueva', nueva, 'Mínimo 8 caracteres.'),
+    el('button', { class: 'btn btn-primary', type: 'submit', text: 'Cambiar contraseña' }));
+  fPass.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/me/password', { method: 'POST', body: { actual: actual.value, nueva: nueva.value } });
+      actual.value = nueva.value = '';
+      toast('Contraseña cambiada.');
+    } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
+  });
+  abrirDialogo('Mi cuenta', fNombre, el('hr'), fPass, error);
+}
+
+// ---- Usuarios (admin) ----
+async function dialogoUsuarios() {
+  let lista = [];
+  try { lista = (await api('/api/usuarios')).usuarios; } catch (err) {
+    abrirDialogo('Usuarios', el('p', { class: 'form-error', text: err instanceof OfflineError ? 'Necesitas conexión para administrar usuarios.' : err.message }));
+    return;
+  }
+  abrirDialogo('Usuarios',
+    el('ul', { class: 'list' }, lista.map((u) => el('li', {}, el('button', { class: 'list-item', type: 'button', onclick: () => editarUsuario(u) },
+      el('span', { class: 'grow' }, el('span', { class: 'title', text: u.display_name }),
+        el('span', { class: 'sub', text: `@${u.username}${u.is_admin ? ' · administrador' : ''}${u.active ? '' : ' · desactivado'}` })),
+      el('span', { class: 'chev', text: '›' }))))),
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Nuevo usuario', onclick: () => editarUsuario(null) })));
+}
+
+function editarUsuario(u) {
+  const nuevo = !u;
+  const username = el('input', { maxlength: 40, autocapitalize: 'none', spellcheck: 'false', value: u?.username || '', disabled: !nuevo });
+  const nombre = el('input', { maxlength: 60, value: u?.display_name || '' });
+  const pass = el('input', { type: 'password', autocomplete: 'new-password' });
+  const admin = el('input', { type: 'checkbox', checked: !!u?.is_admin });
+  const activo = el('input', { type: 'checkbox', checked: nuevo || !!u?.active });
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const form = el('form', {},
+    campo('Usuario (para entrar)', username, nuevo ? 'Minúsculas, sin espacios. Ej.: padre' : null),
+    campo('Nombre que se ve', nombre),
+    campo(nuevo ? 'Contraseña' : 'Contraseña nueva (dejar vacío para no cambiarla)', pass, 'Mínimo 8 caracteres.'),
+    el('label', { class: 'check' }, admin, el('span', { text: 'Administrador (puede gestionar usuarios y pueblos)' })),
+    nuevo ? null : el('label', { class: 'check' }, activo, el('span', { text: 'Puede entrar' })),
+    error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: dialogoUsuarios }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })),
+    nuevo ? null : el('div', { class: 'btn-row' }, el('button', { class: 'btn btn-danger', type: 'button', text: 'Borrar usuario', onclick: async () => {
+      if (!(await confirmar(`Se borrará el usuario ${u.display_name}. Sus notas se conservan.`, { ok: 'Borrar', peligro: true }))) return editarUsuario(u);
+      try { await api(`/api/usuarios/${u.id}`, { method: 'DELETE' }); toast('Usuario borrado.'); } catch (err) { toast(err.message, { error: true }); }
+      dialogoUsuarios();
+    } })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { display_name: nombre.value.trim(), is_admin: admin.checked };
+    if (pass.value) body.password = pass.value;
+    try {
+      if (nuevo) await api('/api/usuarios', { method: 'POST', body: { ...body, username: username.value.trim().toLowerCase() } });
+      else await api(`/api/usuarios/${u.id}`, { method: 'PUT', body: { ...body, active: activo.checked } });
+      toast('Usuario guardado.');
+      dialogoUsuarios();
+    } catch (err) { error.textContent = err.message; }
+  });
+  abrirDialogo(nuevo ? 'Nuevo usuario' : u.display_name, form);
+}
+
+// ---- Pueblos y titulares (admin) ----
+function dialogoPueblos() {
+  const filas = config.pueblos.map((p) => ({ ...p }));
+  const cont = el('div');
+  const titulares = el('textarea', { rows: 3, placeholder: 'Un nombre por línea' });
+  titulares.value = config.titulares.join('\n');
+  const error = el('p', { class: 'form-error', role: 'alert' });
+
+  const pintar = () => {
+    cont.replaceChildren(...filas.map((p, i) => {
+      const inp = (k, label, tipo = 'number') => {
+        const input = el('input', { type: tipo, inputmode: tipo === 'number' ? 'numeric' : null, value: p[k] ?? '' });
+        input.addEventListener('input', () => { p[k] = input.value; });
+        return campo(label, input);
+      };
+      return el('div', { class: 'card' },
+        inp('nombre', 'Nombre', 'text'),
+        el('div', { class: 'row-2' }, inp('provincia', 'Provincia'), inp('municipio', 'Municipio')),
+        el('div', { class: 'row-2' }, inp('agregado', 'Agregado (vacío = todos)'), inp('zona', 'Zona (vacío = todas)')),
+        el('button', { class: 'link-btn', type: 'button', text: 'Quitar este pueblo', onclick: () => { filas.splice(i, 1); pintar(); } }));
+    }));
+  };
+  pintar();
+  const form = el('form', {},
+    el('p', { class: 'muted', text: 'Códigos SIGPAC del buscador. Al tocar un recinto en el mapa verás su municipio, agregado y zona: así puedes añadir pueblos agregados (como Quintanarraya o Peñalba de Castro dentro de Huerta de Rey).' }),
+    cont,
+    el('button', { class: 'btn btn-block', type: 'button', text: '＋ Añadir pueblo', onclick: () => { filas.push({ nombre: '', provincia: 9, municipio: '', agregado: '', zona: '' }); pintar(); } }),
+    el('h3', { text: 'Titulares', style: 'margin-top:1.25rem' }),
+    campo('Nombres sugeridos en «Titular»', titulares),
+    error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      config = await api('/api/config', { method: 'PUT', body: { pueblos: filas, titulares: titulares.value.split('\n') } });
+      localStorage.setItem(`tierras.config.${accounts.active()?.id}`, JSON.stringify(config));
+      toast('Guardado.');
+      cerrarDialogo();
+      renderTodo();
+    } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
+  });
+  abrirDialogo('Pueblos y titulares', form);
+}
+
+// ---- Acerca de ----
+function dialogoAcercaDe() {
+  const s = store.getState();
+  abrirDialogo('Acerca de',
+    el('p', {}, el('strong', { text: 'Mis Tierras' }), ` ${version ? `v${version}` : ''}`),
+    el('p', { text: 'Tus tierras en el mapa y las notas del campo, en tu propio servidor.' }),
+    el('p', { class: 'muted', text: 'Recintos: SIGPAC · Fondo Español de Garantía Agraria (FEGA), licencia CC BY 4.0. Foto aérea y mapa: PNOA y mapa base © Instituto Geográfico Nacional, CC BY 4.0.' }),
+    el('p', { class: 'muted', text: 'Estas notas son para uso propio. El cuaderno oficial (fitosanitarios desde 2027) es el CUECyL de la Junta.' }),
+    el('p', { class: 'muted', text: s.ultimaSync ? `Última sincronización: ${new Date(s.ultimaSync).toLocaleString('es-ES')}` : 'Aún no se ha sincronizado.' }));
+}
+
+// Avisar si se intenta cerrar con cambios sin enviar y sin conexión
+window.addEventListener('beforeunload', (e) => {
+  const s = store.getState();
+  if (s.pendientes && !s.online && !window.isSecureContext) { e.preventDefault(); }
+});
+
+boot();
+
+// Exportado solo para pruebas
+export { grupos, ApiError };

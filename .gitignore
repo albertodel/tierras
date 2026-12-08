@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/node_modules/
+# Leaflet lo añade el Dockerfile; aquí solo hay una versión simulada para pruebas locales
+static/vendor/leaflet/
+.env

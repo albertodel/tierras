@@ -1,0 +1,9 @@
+.git
+.github
+tests
+tools
+**/__pycache__
+**/*.pyc
+static/vendor/leaflet
+docker-compose.yml
+README.md

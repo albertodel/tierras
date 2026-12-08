@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="es" class="text-system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f6b31">
+  <meta name="description" content="Tus tierras en el mapa y el cuaderno de notas del campo">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Mis Tierras">
+  <title>Mis Tierras</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <!-- Pantalla de acceso -->
+  <section id="auth-screen" class="auth" hidden>
+    <div class="auth-box">
+      <img src="/static/icons/icon-192.png" alt="" class="auth-logo" width="72" height="72">
+      <h1>Mis Tierras</h1>
+      <p id="auth-intro" class="muted"></p>
+      <form id="auth-form" novalidate>
+        <label class="field" id="auth-name-field" hidden>
+          <span>Tu nombre (como quieres que aparezca)</span>
+          <input id="auth-display" name="display_name" autocomplete="name" maxlength="60">
+        </label>
+        <label class="field">
+          <span>Usuario</span>
+          <input id="auth-user" name="username" autocomplete="username" autocapitalize="none"
+                 spellcheck="false" required maxlength="40">
+        </label>
+        <label class="field">
+          <span>Contraseña</span>
+          <input id="auth-pass" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="auth-show"> <span>Ver la contraseña</span>
+        </label>
+        <p id="auth-error" class="form-error" role="alert"></p>
+        <button class="btn btn-primary btn-block" id="auth-submit" type="submit">Entrar</button>
+        <button class="btn btn-block" id="auth-cancel" type="button" hidden>Volver</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Aplicación -->
+  <div id="app" hidden>
+    <header class="topbar">
+      <h1 class="brand">Mis Tierras</h1>
+      <button id="sync-chip" class="chip" type="button" aria-live="polite"></button>
+      <button id="avatar-btn" class="avatar" type="button" aria-label="Cuenta y ajustes"></button>
+    </header>
+
+    <main>
+      <section id="view-mapa" class="view" aria-label="Mapa">
+        <div id="map"></div>
+        <div class="map-controls">
+          <button class="fab" id="btn-buscar" type="button" aria-label="Buscar tierra por polígono y parcela">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+            <span>Buscar</span>
+          </button>
+          <button class="fab" id="btn-gps" type="button" aria-pressed="false" aria-label="Mostrar dónde estoy">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+            <span>Dónde estoy</span>
+          </button>
+          <button class="fab" id="btn-capa" type="button" aria-label="Cambiar entre foto aérea y mapa">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+            <span id="capa-label">Mapa</span>
+          </button>
+        </div>
+        <p id="map-hint" class="map-hint" role="status"></p>
+      </section>
+
+      <section id="view-tierras" class="view" aria-label="Mis tierras" hidden>
+        <div class="view-inner" id="tierras-content"></div>
+      </section>
+
+      <section id="view-notas" class="view" aria-label="Notas" hidden>
+        <div class="view-inner" id="notas-content"></div>
+        <button class="fab fab-main" id="btn-nueva-nota" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Nueva nota</span>
+        </button>
+      </section>
+    </main>
+
+    <nav class="tabbar" aria-label="Secciones">
+      <button class="tab" data-view="mapa" type="button" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>
+        <span>Mapa</span>
+      </button>
+      <button class="tab" data-view="tierras" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18"/><path d="M5 20V9l7-5 7 5v11"/><path d="M9 20v-6h6v6"/></svg>
+        <span>Mis tierras</span>
+      </button>
+      <button class="tab" data-view="notas" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>
+        <span>Notas</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Hoja inferior (información de un recinto) -->
+  <div id="sheet" class="sheet" role="dialog" aria-modal="false" aria-labelledby="sheet-title" hidden>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="sheet-close icon-btn" type="button" aria-label="Cerrar">✕</button>
+    <div id="sheet-body"></div>
+  </div>
+
+  <!-- Diálogo genérico -->
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button class="icon-btn" id="dialog-close" type="button" aria-label="Cerrar">✕</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <noscript><p class="noscript">Esta aplicación necesita JavaScript activado.</p></noscript>
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

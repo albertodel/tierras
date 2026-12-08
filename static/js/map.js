@@ -1,0 +1,204 @@
+// Mapa: foto aérea / mapa del IGN, recintos SIGPAC y tierras marcadas.
+/* global L */
+import { api, OfflineError } from './api.js';
+import * as store from './store.js';
+import { colorFor, debounce, el } from './util.js';
+
+const MIN_ZOOM_RECINTOS = 15;
+const ATTR = 'Recintos: <a href="https://www.fega.gob.es" target="_blank" rel="noopener">SIGPAC · FEGA</a> (CC BY 4.0) · '
+  + 'Imagen: <a href="https://www.ign.es" target="_blank" rel="noopener">PNOA · © IGN</a>';
+const VIEW_KEY = 'tierras.vista';
+
+let map;
+let baseFoto;
+let baseMapa;
+let recintosLayer;
+let misLayer;
+let resaltadoLayer;
+let gpsLayer = null;
+let gpsWatch = null;
+const cargados = new Map();          // key -> layer de recinto
+let onSelect = () => {};
+let hint = () => {};
+
+export function getMap() { return map; }
+
+export function init({ onSelectFeature, setHint }) {
+  onSelect = onSelectFeature;
+  hint = setHint;
+  let vista = null;
+  try { vista = JSON.parse(localStorage.getItem(VIEW_KEY)); } catch { /* nada */ }
+  map = L.map('map', {
+    center: vista?.c || [41.79, -3.45], zoom: vista?.z || 12, zoomControl: false,
+    tap: true, maxZoom: 19, minZoom: 6, preferCanvas: false,
+  });
+  L.control.zoom({ position: 'bottomleft', zoomInTitle: 'Acercar', zoomOutTitle: 'Alejar' }).addTo(map);
+  L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  map.attributionControl.setPrefix(false);
+
+  baseFoto = L.tileLayer('/tiles/foto/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 19, attribution: ATTR });
+  baseMapa = L.tileLayer('/tiles/mapa/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 18, attribution: ATTR });
+  baseFoto.addTo(map);
+
+  recintosLayer = L.layerGroup().addTo(map);
+  misLayer = L.layerGroup().addTo(map);
+  resaltadoLayer = L.layerGroup().addTo(map);
+
+  map.on('moveend', debounce(() => {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() }));
+    cargarRecintos();
+  }, 350));
+  map.on('zoomend', actualizarEtiquetas);
+  store.events.addEventListener('change', () => pintarMias());
+  pintarMias();
+  cargarRecintos();
+}
+
+export function invalidate() { map?.invalidateSize(); }
+
+export function toggleBase() {
+  if (map.hasLayer(baseFoto)) { map.removeLayer(baseFoto); baseMapa.addTo(map); return 'foto'; }
+  map.removeLayer(baseMapa); baseFoto.addTo(map); return 'mapa';
+}
+
+function bboxActual() {
+  const b = map.getBounds();
+  return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+}
+
+let cargaId = 0;
+async function cargarRecintos() {
+  if (map.getZoom() < MIN_ZOOM_RECINTOS) {
+    recintosLayer.clearLayers();
+    cargados.clear();
+    hint(store.parcelasActivas().length ? '' : 'Acerca el mapa para ver los recintos y tocar tus tierras');
+    return;
+  }
+  const id = ++cargaId;
+  const bbox = bboxActual();
+  // Primero lo que ya hay en el móvil (funciona sin conexión).
+  const locales = await store.recintosLocales(bbox);
+  if (id !== cargaId) return;
+  añadirRecintos(locales);
+  hint(locales.length ? '' : 'Cargando recintos…');
+  try {
+    const fc = await api(`/api/sigpac/recintos?bbox=${bbox.map((v) => v.toFixed(5)).join(',')}`);
+    if (id !== cargaId) return;
+    await store.guardarRecintos(fc.features);
+    añadirRecintos(fc.features);
+    hint(fc.incompleto ? 'Algunos recintos no se han podido cargar' : '');
+  } catch (e) {
+    if (id !== cargaId) return;
+    if (e instanceof OfflineError) hint(locales.length ? '' : 'Sin conexión: esta zona no está descargada');
+    else hint(e.message);
+  }
+  podar();
+}
+
+function estiloRecinto() {
+  return { color: '#ffe100', weight: 1.5, opacity: 0.95, fill: true, fillOpacity: 0.02, fillColor: '#ffe100' };
+}
+
+function añadirRecintos(features) {
+  for (const f of features) {
+    if (cargados.has(f.id)) continue;
+    const layer = L.geoJSON(f, { style: estiloRecinto, interactive: true, bubblingMouseEvents: false });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); onSelect(f, false); });
+    layer.addTo(recintosLayer);
+    cargados.set(f.id, { layer, f });
+  }
+}
+
+// Evita acumular miles de polígonos en memoria al moverse mucho por el mapa.
+function podar() {
+  if (cargados.size < 4000) return;
+  const vis = map.getBounds().pad(0.5);
+  for (const [key, { layer }] of cargados) {
+    if (!vis.intersects(layer.getBounds())) { recintosLayer.removeLayer(layer); cargados.delete(key); }
+  }
+}
+
+// Recintos de la misma parcela SIGPAC que estén cargados en el mapa.
+export function recintosDeParcela(ref, parcelaRef) {
+  return [...cargados.values()].map((c) => c.f).filter((f) => parcelaRef(f.properties) === ref);
+}
+
+// ---- Tierras marcadas ----
+const etiquetas = [];
+function pintarMias() {
+  if (!map) return;
+  misLayer.clearLayers();
+  etiquetas.length = 0;
+  for (const p of store.parcelasActivas()) {
+    const color = colorFor(p.titular || p.pueblo);
+    const feature = { type: 'Feature', id: p.key, properties: p.props, geometry: p.geom };
+    const layer = L.geoJSON(feature, {
+      style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
+      bubblingMouseEvents: false,
+    });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); onSelect(feature, true); });
+    const label = el('span', { text: p.nombre || `${p.props.poligono}/${p.props.parcela}` });
+    layer.bindTooltip(label, { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
+    layer.addTo(misLayer);
+    etiquetas.push(layer);
+  }
+  actualizarEtiquetas();
+}
+
+function actualizarEtiquetas() {
+  const show = map.getZoom() >= 14;
+  for (const layer of etiquetas) {
+    if (show) layer.openTooltip(); else layer.closeTooltip();
+  }
+}
+
+// ---- Resaltar y centrar ----
+export function resaltar(features, { zoom = true } = {}) {
+  resaltadoLayer.clearLayers();
+  if (!features.length) return;
+  const layer = L.geoJSON({ type: 'FeatureCollection', features }, {
+    style: { color: '#ffffff', weight: 5, dashArray: '8 6', fill: false, opacity: 1 }, interactive: false,
+  }).addTo(resaltadoLayer);
+  if (zoom) map.fitBounds(layer.getBounds(), { padding: [40, 40], maxZoom: 18 });
+}
+
+export function limpiarResaltado() { resaltadoLayer.clearLayers(); }
+
+export function irA(lat, lon, zoom = 15) { map.setView([lat, lon], zoom); }
+
+export function verParcelas(parcelas) {
+  const features = parcelas.map((p) => ({ type: 'Feature', id: p.key, properties: p.props, geometry: p.geom }));
+  resaltar(features);
+}
+
+// ---- GPS ----
+export function toggleGPS(onError) {
+  if (gpsWatch !== null) {
+    navigator.geolocation.clearWatch(gpsWatch);
+    gpsWatch = null;
+    if (gpsLayer) { map.removeLayer(gpsLayer); gpsLayer = null; }
+    return false;
+  }
+  if (!('geolocation' in navigator) || !window.isSecureContext) {
+    onError('El GPS solo funciona entrando por la dirección segura (https).');
+    return false;
+  }
+  let primera = true;
+  gpsWatch = navigator.geolocation.watchPosition((pos) => {
+    const ll = [pos.coords.latitude, pos.coords.longitude];
+    if (!gpsLayer) {
+      gpsLayer = L.layerGroup([
+        L.circle(ll, { radius: pos.coords.accuracy, color: '#1a73e8', weight: 1, fillOpacity: 0.12, interactive: false }),
+        L.marker(ll, { icon: L.divIcon({ className: 'gps-dot', iconSize: [18, 18] }), interactive: false, keyboard: false }),
+      ]).addTo(map);
+    } else {
+      const [circle, marker] = gpsLayer.getLayers();
+      circle.setLatLng(ll); circle.setRadius(pos.coords.accuracy); marker.setLatLng(ll);
+    }
+    if (primera) { map.setView(ll, Math.max(map.getZoom(), 17)); primera = false; }
+  }, (err) => {
+    onError(err.code === 1 ? 'No hay permiso para usar la ubicación.' : 'No se ha podido obtener la ubicación.');
+    toggleGPS(() => {});
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  return true;
+}

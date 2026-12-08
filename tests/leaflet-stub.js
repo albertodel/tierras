@@ -1,0 +1,62 @@
+// Leaflet simulado SOLO para pruebas locales sin internet (no se publica).
+(function () {
+  const layers = [];
+  window.__L_layers = layers;
+  const chain = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : () => t) });
+  function bounds(w, s, e, n) {
+    return {
+      getWest: () => w, getSouth: () => s, getEast: () => e, getNorth: () => n,
+      pad: () => bounds(w, s, e, n), intersects: () => true,
+    };
+  }
+  function geoBounds(obj) {
+    let minx = 180, miny = 90, maxx = -180, maxy = -90;
+    const feats = obj.type === 'FeatureCollection' ? obj.features : [obj];
+    for (const f of feats) {
+      const g = f.geometry; const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+      for (const p of polys) for (const r of p) for (const [x, y] of r) {
+        minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y);
+      }
+    }
+    return bounds(minx, miny, maxx, maxy);
+  }
+  const L = {
+    map(id, opts) {
+      let center = { lat: opts.center[0], lng: opts.center[1] }; let zoom = opts.zoom; const handlers = {};
+      const m = chain({
+        attributionControl: { setPrefix() {} },
+        on(ev, fn) { (handlers[ev] ||= []).push(fn); return m; },
+        fire(ev) { (handlers[ev] || []).forEach((f) => f()); },
+        getZoom: () => zoom, getCenter: () => center,
+        getBounds: () => bounds(center.lng - 0.01, center.lat - 0.006, center.lng + 0.01, center.lat + 0.006),
+        setView(ll, z) { center = { lat: ll[0], lng: ll[1] }; zoom = z; m.fire('moveend'); m.fire('zoomend'); return m; },
+        fitBounds() { m.fire('moveend'); return m; },
+        hasLayer: (l) => !!l._on, removeLayer(l) { l._on = false; return m; }, invalidateSize() {},
+      });
+      window.__map = m;
+      return m;
+    },
+    control: { zoom: () => chain({ addTo() {} }), scale: () => chain({ addTo() {} }) },
+    tileLayer: () => { const t = chain({ addTo() { t._on = true; return t; } }); return t; },
+    layerGroup() {
+      const items = new Set();
+      const g = chain({ addTo() { return g; }, clearLayers() { items.clear(); }, removeLayer(l) { items.delete(l); },
+        getLayers: () => [...items], _add(l) { items.add(l); } });
+      return g;
+    },
+    geoJSON(obj, opts) {
+      const handlers = {};
+      const l = chain({
+        obj, opts, on(ev, fn) { handlers[ev] = fn; return l; }, click() { handlers.click?.({}); },
+        addTo(g) { g._add?.(l); layers.push(l); return l; }, bindTooltip(c) { l.tooltip = c; return l; },
+        openTooltip() {}, closeTooltip() {}, getBounds: () => geoBounds(obj),
+      });
+      return l;
+    },
+    circle: () => chain({ setLatLng() {}, setRadius() {} }),
+    marker: () => chain({ setLatLng() {} }),
+    divIcon: () => ({}),
+    DomEvent: { stopPropagation() {} },
+  };
+  window.L = L;
+}());
