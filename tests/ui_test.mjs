@@ -193,6 +193,21 @@ await page.screenshot({ path: `${SHOTS}/16-impresion.png`, fullPage: true });
 await page.emulateMedia({ media: 'screen' });
 await page.click('.tab[data-view=mapa]');
 
+// 9f. Imprimir desde el mapa un recinto que no es mío (Brazacorta 1/7)
+await page.evaluate(() => { window.__impreso = ''; });
+await page.click('#btn-buscar');
+await page.selectOption('dialog select', 'brazacorta');
+await page.fill('dialog input >> nth=0', '1');
+await page.fill('dialog input >> nth=1', '7');
+await page.click('dialog button[type=submit]');
+await page.waitForSelector('#sheet:not([hidden])');
+await page.click('#sheet >> text=Imprimir o PDF');
+await page.click('dialog >> button:has-text("Imprimir")');
+await page.waitForFunction(() => window.__impreso, null, { timeout: 15000 });
+const ajeno = await page.evaluate(() => window.__impreso);
+ok(ajeno.includes('Pol. 1 · Parc. 7') && ajeno.includes('No marcada como tuya') && !ajeno.includes('Notas'), 'imprime desde el mapa un recinto que no es mío');
+await page.click('#sheet .sheet-close');
+
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });
 await page.click('.tab[data-view=tierras]');

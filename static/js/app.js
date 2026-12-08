@@ -332,7 +332,8 @@ function renderSheet() {
         el('dt', { text: 'Notas' }), el('dd', { text: String(notas.length) })),
       el('div', { class: 'btn-row' },
         el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: f.id }) }),
-        g ? el('button', { class: 'btn', type: 'button', text: 'Ver la tierra', onclick: () => abrirTierra(g.ref) }) : null),
+        g ? el('button', { class: 'btn', type: 'button', text: 'Ver la tierra', onclick: () => abrirTierra(g.ref) }) : null,
+        g ? el('button', { class: 'btn', type: 'button', text: 'Imprimir o PDF', onclick: () => dialogoImprimir(g, cerrarDialogo) }) : null),
     );
   } else {
     const hermanos = mapa.recintosDeParcela(parcelaRef(p), parcelaRef)
@@ -349,7 +350,18 @@ function renderSheet() {
         el('button', { class: 'btn btn-primary', type: 'button', text: 'Es mía', onclick: () => dialogoMarcar([f]) }),
         hermanos.length > 1
           ? el('button', { class: 'btn', type: 'button', text: `Marcar toda la parcela (${hermanos.length} recintos)`, onclick: () => dialogoMarcar(hermanos) })
-          : null),
+          : null,
+        el('button', { class: 'btn', type: 'button', text: 'Imprimir o PDF', onclick: () => {
+          const aR = (x) => ({ props: x.properties, geom: x.geometry, ha: x.properties.ha });
+          const todos = mapa.recintosDeParcela(parcelaRef(p), parcelaRef);
+          dialogoImprimirRecintos({
+            titulo: `${refLabel(p)} · Recinto ${p.recinto}`,
+            pueblo: puebloTxt,
+            titular: 'No marcada como tuya',
+            recintos: [aR(f)],
+            parcela: todos.length > 1 ? todos.map(aR) : null,
+          });
+        } })),
     );
   }
   if (sheetPunto) body.append(bloquePunto(sheetPunto.lat, sheetPunto.lng));
@@ -707,41 +719,59 @@ function abrirTierra(ref) {
       el('button', { class: 'btn btn-danger', type: 'button', text: 'Ya no es mía', onclick: () => quitarTierra(g) })));
 }
 
-function dialogoImprimir(g) {
+function dialogoImprimir(g, volver = () => abrirTierra(g.ref)) {
+  dialogoImprimirRecintos({
+    titulo: nombreGrupo(g),
+    pueblo: g.pueblo,
+    titular: g.titular || '—',
+    recintos: g.recintos.map((r) => ({ props: r.props, geom: r.geom, ha: r.ha })),
+    notaKeys: g.keys,
+    volver,
+  });
+}
+
+// Imprime uno o varios recintos (sean tuyos o no). `parcela` = todos los recintos
+// de la misma parcela, para ofrecer imprimirla entera.
+function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = null, notaKeys = null, volver = cerrarDialogo }) {
   const conNotas = el('input', { type: 'checkbox', checked: true });
+  const entera = el('input', { type: 'checkbox' });
   const estado = el('p', { role: 'status', class: 'muted' });
   const btn = el('button', { class: 'btn btn-primary', type: 'button', text: 'Imprimir' });
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     estado.textContent = 'Preparando el plano…';
-    const features = g.recintos.map((r) => ({ type: 'Feature', properties: r.props, geometry: r.geom }));
-    const etiquetas = g.recintos.length > 1 ? g.recintos.map((r) => ({ ...geo.puntoInterior(r.geom), texto: String(r.props.recinto) })) : [];
+    const lista = (entera.checked && parcela ? parcela : recintos).slice().sort((a, b) => a.props.recinto - b.props.recinto);
+    const features = lista.map((r) => ({ type: 'Feature', properties: r.props, geometry: r.geom }));
+    const etiquetas = lista.length > 1 ? lista.map((r) => ({ ...geo.puntoInterior(r.geom), texto: String(r.props.recinto) })) : [];
     const imagen = await impresion.dibujarPlano(features, etiquetas);
-    const notas = conNotas.checked
-      ? store.notasVisibles().filter((n) => g.keys.has(n.parcela_key)).map((n) => ({ fecha: fmtFecha(n.fecha), autor: n.author_name, texto: n.texto }))
+    const notas = notaKeys && conNotas.checked
+      ? store.notasVisibles().filter((n) => notaKeys.has(n.parcela_key)).map((n) => ({ fecha: fmtFecha(n.fecha), autor: n.author_name, texto: n.texto }))
       : [];
-    const p = g.props;
+    const p = lista[0].props;
+    const acceso = geo.puntoInterior(lista.reduce((a, b) => ((b.ha || 0) > (a.ha || 0) ? b : a)).geom);
     cerrarDialogo();
     await impresion.imprimir({
-      titulo: nombreGrupo(g),
-      subtitulo: `${g.pueblo} · ${refLabel(p)}`,
+      titulo,
+      subtitulo: `${pueblo} · ${refLabel(p)}`,
       datos: [
-        ['Superficie', fmtHa(g.ha)],
-        ['Titular', g.titular || '—'],
+        ['Superficie', fmtHa(lista.reduce((t, r) => t + (r.ha || 0), 0))],
+        ['Titular', titular],
         ['Referencia SIGPAC', `${p.provincia}:${p.municipio}:${p.agregado}:${p.zona}:${p.poligono}:${p.parcela}`],
-        ['Recintos', g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ')],
-        ['Punto de acceso', geo.textoCoordenadas(...Object.values(geo.puntoInterior(g.recintos[0].geom))).decimal],
+        ['Recintos', lista.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ')],
+        ['Punto de acceso', geo.textoCoordenadas(acceso.lat, acceso.lng).decimal],
       ],
       imagen,
       notas,
     });
   });
   abrirDialogo('Imprimir o guardar en PDF',
-    el('p', { text: 'Se prepara una hoja con el plano de la tierra sobre la foto aérea y sus datos. En la ventana de imprimir puedes elegir la impresora o «Guardar como PDF».' }),
-    el('label', { class: 'check' }, conNotas, el('span', { text: 'Incluir las notas de esta tierra' })),
+    el('p', { text: 'Se prepara una hoja con el plano sobre la foto aérea y sus datos. En la ventana de imprimir puedes elegir la impresora o «Guardar como PDF».' }),
+    parcela && parcela.length > recintos.length
+      ? el('label', { class: 'check' }, entera, el('span', { text: `Imprimir toda la parcela (${parcela.length} recintos)` })) : null,
+    notaKeys ? el('label', { class: 'check' }, conNotas, el('span', { text: 'Incluir las notas de esta tierra' })) : null,
     estado,
     el('div', { class: 'btn-row' },
-      el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: () => abrirTierra(g.ref) }), btn));
+      el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: volver }), btn));
 }
 
 function editarTierra(g) {
