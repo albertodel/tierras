@@ -118,9 +118,41 @@ def connect():
     return conn
 
 
+def _columnas(conn, tabla):
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({tabla})")}
+
+
+def _migrar(conn):
+    """Cambios de esquema sobre bases de datos ya existentes."""
+    # v1.0.8: cada tierra tiene dueño; lo ya marcado pasa a quien lo marcó.
+    if "owner_id" not in _columnas(conn, "parcelas"):
+        conn.execute("ALTER TABLE parcelas ADD COLUMN owner_id INTEGER")
+        admin = conn.execute("SELECT id FROM users WHERE is_admin = 1 ORDER BY id LIMIT 1").fetchone()
+        conn.execute("UPDATE parcelas SET owner_id = COALESCE(updated_by, ?)", (admin["id"] if admin else None,))
+    # Versión de visibilidad: cambia cuando a un usuario le cambian lo que puede ver
+    # (le comparten o dejan de compartir), para forzar una sincronización completa.
+    if "vis_version" not in _columnas(conn, "users"):
+        conn.execute("ALTER TABLE users ADD COLUMN vis_version INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS parcelas_owner ON parcelas(owner_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS compartidos (
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (owner_id, user_id))""")
+
+
+def subir_vis(conn, user_ids=None):
+    """Obliga a esos usuarios (o a todos) a hacer una sincronización completa."""
+    if user_ids is None:
+        conn.execute("UPDATE users SET vis_version = vis_version + 1")
+    else:
+        for uid in set(user_ids):
+            conn.execute("UPDATE users SET vis_version = vis_version + 1 WHERE id = ?", (uid,))
+
+
 def init_db():
     conn = connect()
     conn.executescript(SCHEMA)
+    _migrar(conn)
     for key, value in DEFAULT_CONFIG.items():
         conn.execute("INSERT OR IGNORE INTO config(key, value) VALUES (?, ?)",
                      (key, json.dumps(value, ensure_ascii=False)))

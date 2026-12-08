@@ -122,9 +122,33 @@ await page.fill('#auth-pass', 'campo2026');
 await page.click('#auth-submit');
 await page.waitForSelector('#app:not([hidden])');
 ok((await page.textContent('#avatar-btn')) === 'P', 'segunda cuenta activa');
+await page.click('.tab[data-view=tierras]');
+await page.waitForTimeout(800);
+ok((await page.textContent('#tierras-content')).includes('Todavía no hay tierras'), 'la segunda cuenta no ve las tierras de otro sin compartir');
+// Alberto comparte sus tierras con Papá
+await page.click('#avatar-btn');
+await page.click('dialog .account >> text=Alberto');
+await page.waitForFunction(() => document.querySelector('#avatar-btn').textContent === 'A');
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Compartir mis tierras');
+await page.click('dialog label:has-text("Papá")');
+await page.screenshot({ path: `${SHOTS}/19-compartir.png` });
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => !document.querySelector('dialog').open);
+// Papá ya las ve, con su dueño, y puede escribir notas pero no cambiarlas
+await page.click('#avatar-btn');
+await page.click('dialog .account >> text=Papá');
+await page.waitForFunction(() => document.querySelector('#avatar-btn').textContent === 'P');
 await page.click('.tab[data-view=notas]');
-await page.waitForFunction(() => document.querySelector('#notas-content').textContent.includes('Sembrado trigo'));
-ok(true, 'la segunda cuenta recibe las notas compartidas');
+await page.waitForFunction(() => document.querySelector('#notas-content').textContent.includes('Sembrado trigo'), null, { timeout: 10000 });
+ok(true, 'tras compartir, la segunda cuenta recibe tierras y notas');
+await page.click('.tab[data-view=tierras]');
+ok((await page.textContent('#tierras-content')).includes('de Alberto'), 'la tierra compartida indica su dueño');
+await page.click('#tierras-content .list-item');
+const ficha = await page.textContent('dialog');
+ok(ficha.includes('compartida contigo') && !ficha.includes('Cambiar nombre'), 'tierra compartida: se ve pero no se puede cambiar');
+await page.screenshot({ path: `${SHOTS}/20-compartida.png` });
+await page.click('#dialog-close');
 await page.click('#avatar-btn');
 await page.screenshot({ path: `${SHOTS}/10-cuentas.png` });
 await page.click('dialog .account >> text=Alberto');
@@ -247,6 +271,15 @@ await page.click('#btn-buscar');
 const orden = await page.$$eval('dialog select option', (os) => os.map((o) => o.textContent));
 ok(JSON.stringify(orden) === JSON.stringify(['Alcubilla', 'Brazacorta', 'Huerta de Rey']), `pueblos ordenados (${orden.join(', ')})`);
 await page.click('#dialog-close');
+
+// 9j. El administrador cambia el dueño de La Hoya a Papá
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content .list-item');
+await page.click('dialog >> text=Cambiar dueño');
+await page.selectOption('dialog select', { label: 'Papá' });
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => document.querySelector('#tierras-content').textContent.includes('de Papá'), null, { timeout: 10000 });
+ok(true, 'el administrador cambia el dueño y sigue viéndola');
 
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });

@@ -1,5 +1,5 @@
 // Service worker de Mis Tierras: la app funciona sin conexión y guarda los mapas.
-const VERSION = 'tierras-v1.0.7';
+const VERSION = 'tierras-v1.0.8';
 const SHELL_CACHE = `${VERSION}-app`;
 const TILE_CACHE = 'tierras-teselas';   // compartido con offline.js; no se borra al actualizar
 

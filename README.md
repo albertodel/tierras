@@ -10,6 +10,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 - Tocar fuera de un recinto cierra la ficha y quita la selección.
 - **Imprimir o guardar en PDF** el plano de una tierra con sus datos y notas.
 - **Notas** del campo por tierra y fecha. Se pueden escribir **sin cobertura** y se envían solas al volver la conexión.
+- **Cada usuario ve sus tierras y notas.** Cada uno puede **compartir** las suyas con otros usuarios (las ven y escriben notas, pero no las cambian). El administrador lo ve todo y puede cambiar el dueño de una tierra.
 - **Varias cuentas** abiertas en el mismo móvil; se cambia de una a otra tocando el avatar, sin contraseña.
 - **Accesibilidad**: tamaño de letra (por defecto el del sistema; en iPhone sigue el *Tamaño del texto* de Ajustes), tema claro u oscuro, contraste alto, botones grandes, letra en negrita y sin animaciones.
 - Se instala en el móvil como una app (PWA) desde el navegador.
@@ -24,7 +25,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 | Recintos | [API OGC de SIGPAC](https://sigpac-hubcloud.es/ogcapi) del FEGA (CC BY 4.0). Se guardan en caché en la Pi por celdas de 0,01° durante 30 días |
 | Foto aérea / mapa | WMTS del IGN (PNOA y mapa base), servidos a través de la Pi (`/tiles/...`) con caché en disco (`/cache/tiles`) |
 | Móvil | IndexedDB (tierras, notas y cola de envíos) + service worker (app y teselas sin conexión) |
-| Sincronización | `POST /api/sync` con revisiones; si dos personas cambian lo mismo, gana el último cambio |
+| Sincronización | `POST /api/sync` con revisiones; si dos personas cambian lo mismo, gana el último cambio. Cuando cambia lo que un usuario puede ver (compartir, cambio de dueño) recibe una copia completa |
 | Sesiones | Token por dispositivo y cuenta (caduca tras 180 días sin uso). Bloqueo de 15 min tras 5 intentos fallidos desde la misma IP |
 
 **Importante:** el modo sin conexión y el GPS solo funcionan entrando por **HTTPS** (es una exigencia de los navegadores). Por eso el acceso desde fuera va por un túnel de Cloudflare. En casa, por `http://tierras.pi`, todo lo demás funciona.

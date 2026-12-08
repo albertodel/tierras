@@ -166,29 +166,37 @@ def test_recintos_y_busqueda(client):
     assert abs(r.json["lat"] - 41.7505) < 0.01
 
 
+def _parcela(feat, **kw):
+    d = {"key": "-".join(str(feat["properties"][f]) for f in ("provincia", "municipio", "agregado", "zona", "poligono", "parcela", "recinto")),
+         "nombre": "La Hoya", "titular": "Alberto", "pueblo": "Huerta de Rey",
+         "props": dict(feat["properties"]), "geom": feat["geometry"], "updated_at": 1000}
+    d.update(kw)
+    return d
+
+
+def _nota(parcela_key, **kw):
+    d = {"id": str(uuid.uuid4()), "parcela_key": parcela_key, "fecha": "2026-12-08", "texto": "Sembrado trigo",
+         "created_at": 1000, "updated_at": 1000}
+    d.update(kw)
+    return d
+
+
+def _usuario(client, token, username, nombre, admin=False):
+    r = client.post("/api/usuarios", headers=auth(token),
+                    json={"username": username, "display_name": nombre, "password": "campo2026", "is_admin": admin})
+    assert r.status_code == 200, r.json
+    return r.json["usuario"]["id"], client.post("/api/login", json={"username": username, "password": "campo2026"}).json["token"]
+
+
 def test_sync_y_conflictos(client):
     token = setup_admin(client)
-    client.post("/api/usuarios", headers=auth(token),
-                json={"username": "padre", "display_name": "Papá", "password": "campo2026"})
-    t2 = client.post("/api/login", json={"username": "padre", "password": "campo2026"}).json["token"]
-    feat = FAKE[0]
-    props = dict(feat["properties"])
-    parcela = {"key": "9-174-0-0-5-12-1", "nombre": "La Hoya", "titular": "Alberto", "pueblo": "Huerta de Rey",
-               "props": props, "geom": feat["geometry"], "updated_at": 1000}
-    nid = str(uuid.uuid4())
-    nota = {"id": nid, "parcela_key": parcela["key"], "fecha": "2026-12-08", "texto": "Sembrado trigo",
-            "created_at": 1000, "updated_at": 1000}
+    parcela = _parcela(FAKE[0])
+    nota = _nota(parcela["key"])
     r = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [parcela], "notas": [nota]})
     assert r.status_code == 200
     rev = r.json["rev"]
-    assert r.json["parcelas"][0]["nombre"] == "La Hoya"
+    assert r.json["parcelas"][0]["nombre"] == "La Hoya" and r.json["parcelas"][0]["owner_name"] == "Alberto"
     assert r.json["notas"][0]["author_name"] == "Alberto"
-    # el otro usuario lo recibe
-    r2 = client.post("/api/sync", headers=auth(t2), json={"since": 0})
-    assert len(r2.json["parcelas"]) == 1 and len(r2.json["notas"]) == 1
-    # y no puede editar la nota de otro
-    r3 = client.post("/api/sync", headers=auth(t2), json={"since": rev, "notas": [dict(nota, texto="x", updated_at=2000)]})
-    assert r3.json["rejected"]["notas"] == [nid]
     # cambio antiguo (sin conexión) no pisa uno más nuevo
     client.post("/api/sync", headers=auth(token), json={"since": rev, "parcelas": [dict(parcela, nombre="Nuevo", updated_at=3000)]})
     r4 = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [dict(parcela, nombre="Viejo", updated_at=2000)]})
@@ -198,10 +206,89 @@ def test_sync_y_conflictos(client):
     r5 = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [bad]})
     assert r5.json["rejected"]["parcelas"] == ["9-174-0-0-5-99-1"]
     # borrar (tombstone) llega en sync incremental
+    vis = r5.json["vis"]
     r6 = client.post("/api/sync", headers=auth(token), json={"since": 0, "notas": [dict(nota, deleted=True, updated_at=5000)]})
-    last = r6.json["rev"]
-    r7 = client.post("/api/sync", headers=auth(t2), json={"since": last - 1})
-    assert r7.json["notas"][0]["deleted"] is True
+    r7 = client.post("/api/sync", headers=auth(token), json={"since": r6.json["rev"] - 1, "vis": vis})
+    assert r7.json["completa"] is False and r7.json["notas"][0]["deleted"] is True
+
+
+def test_cada_uno_lo_suyo_y_compartir(client):
+    token = setup_admin(client)                      # Alberto (administrador)
+    pid, tp = _usuario(client, token, "padre", "Papá")
+    vid, tv = _usuario(client, token, "vecino", "Vecino")
+    hoya = _parcela(FAKE[0], nombre="La Hoya", titular="Papá")
+    r = client.post("/api/sync", headers=auth(tp), json={"since": 0, "parcelas": [hoya],
+                                                          "notas": [_nota(hoya["key"], texto="Abonado")]})
+    assert r.json["parcelas"][0]["owner_id"] == pid
+    # el vecino no ve nada de Papá
+    rv = client.post("/api/sync", headers=auth(tv), json={"since": 0})
+    assert rv.json["parcelas"] == [] and rv.json["notas"] == []
+    # y no puede marcar el mismo recinto ni escribir notas en él
+    rv = client.post("/api/sync", headers=auth(tv), json={"since": 0, "parcelas": [_parcela(FAKE[0], nombre="Mía")],
+                                                          "notas": [_nota(hoya["key"], texto="intruso")]})
+    assert rv.json["rejected"]["parcelas"] == [hoya["key"]] and rv.json["motivos"][0]["motivo"] == "ajena"
+    assert len(rv.json["rejected"]["notas"]) == 1
+    # el administrador lo ve todo
+    ra = client.post("/api/sync", headers=auth(token), json={"since": 0})
+    assert [p["owner_name"] for p in ra.json["parcelas"]] == ["Papá"] and len(ra.json["notas"]) == 1
+    # Papá comparte con el vecino
+    va = client.post("/api/sync", headers=auth(tv), json={"since": 0}).json
+    assert client.put("/api/compartir", headers=auth(tp), json={"user_ids": [vid]}).json["con"] == [vid]
+    assert client.get("/api/compartir", headers=auth(tv)).json["conmigo"] == [{"id": pid, "display_name": "Papá"}]
+    rv = client.post("/api/sync", headers=auth(tv), json={"since": va["rev"], "vis": va["vis"]}).json
+    assert rv["completa"] is True and len(rv["parcelas"]) == 1 and len(rv["notas"]) == 1
+    # el vecino puede escribir notas en la tierra compartida, pero no cambiarla
+    rv = client.post("/api/sync", headers=auth(tv), json={"since": rv["rev"], "vis": rv["vis"],
+                     "notas": [_nota(hoya["key"], texto="Visto desde el camino")],
+                     "parcelas": [dict(hoya, nombre="Cambiada", updated_at=9000)]}).json
+    assert rv["rejected"]["parcelas"] == [hoya["key"]] and rv["rejected"]["notas"] == []
+    # deja de compartir: copia completa sin la tierra
+    client.put("/api/compartir", headers=auth(tp), json={"user_ids": []})
+    rv = client.post("/api/sync", headers=auth(tv), json={"since": rv["rev"], "vis": rv["vis"]}).json
+    assert rv["completa"] is True and rv["parcelas"] == []
+    assert [n["texto"] for n in rv["notas"]] == ["Visto desde el camino"]   # su propia nota sí la ve
+
+
+def test_admin_cambia_propietario(client):
+    token = setup_admin(client)
+    pid, tp = _usuario(client, token, "padre", "Papá")
+    hoya = _parcela(FAKE[0])
+    client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [hoya]})
+    assert client.post("/api/sync", headers=auth(tp), json={"since": 0}).json["parcelas"] == []
+    assert client.post("/api/parcelas/propietario", headers=auth(tp), json={"keys": [hoya["key"]], "owner_id": pid}).status_code == 403
+    r = client.post("/api/parcelas/propietario", headers=auth(token), json={"keys": [hoya["key"]], "owner_id": pid})
+    assert r.json["cambiadas"] == 1
+    rp = client.post("/api/sync", headers=auth(tp), json={"since": 0}).json
+    assert rp["parcelas"][0]["owner_id"] == pid
+    # ahora Papá sí puede cambiarla; el admin también, y se conserva el dueño
+    rp = client.post("/api/sync", headers=auth(tp), json={"since": 0, "parcelas": [dict(hoya, nombre="De Papá", updated_at=5000)]}).json
+    assert rp["rejected"]["parcelas"] == [] and rp["parcelas"][0]["nombre"] == "De Papá"
+    ra = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [dict(hoya, nombre="Retocada", updated_at=6000)]}).json
+    assert ra["parcelas"][0]["owner_id"] == pid
+
+
+def test_migracion_tierras_antiguas(tmp_path, monkeypatch):
+    """Una base de datos de antes (sin dueños) se migra: cada tierra pasa a quien la marcó."""
+    import sqlite3
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DB_SNAPSHOT", "0")
+    conn = sqlite3.connect(tmp_path / "tierras.db")
+    conn.executescript("""
+      CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
+        pass_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+      CREATE TABLE parcelas (key TEXT PRIMARY KEY, nombre TEXT NOT NULL DEFAULT '', titular TEXT NOT NULL DEFAULT '',
+        pueblo TEXT NOT NULL DEFAULT '', props TEXT NOT NULL, geom TEXT NOT NULL, ha REAL NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, updated_by INTEGER, rev INTEGER NOT NULL);
+      INSERT INTO users(username, display_name, pass_hash, is_admin, created_at) VALUES ('alberto','Alberto','x',1,0),('padre','Papá','x',0,0);
+      INSERT INTO parcelas(key, props, geom, updated_at, updated_by, rev) VALUES ('a','{}','{}',1,2,1),('b','{}','{}',1,NULL,2);
+    """)
+    conn.commit(); conn.close()
+    for mod in [m for m in list(sys.modules) if m == "app" or m.startswith("app.")]:
+        del sys.modules[mod]
+    importlib.import_module("app").create_app()
+    conn = sqlite3.connect(tmp_path / "tierras.db")
+    assert dict(conn.execute("SELECT key, owner_id FROM parcelas").fetchall()) == {"a": 2, "b": 1}
+    assert conn.execute("SELECT vis_version FROM users WHERE id = 1").fetchone()[0] == 0
 
 
 def test_config_pueblos(client):

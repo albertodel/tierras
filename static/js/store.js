@@ -104,6 +104,8 @@ export async function marcarParcela(feature, { nombre = '', titular = '', pueblo
     key: feature.id, nombre, titular, pueblo, props: feature.properties, geom: feature.geometry,
     ha: feature.properties.ha || 0, deleted: false, updated_at: Date.now(),
     rev: prev?.rev || 0,
+    owner_id: prev && !prev.deleted ? prev.owner_id : user.id,
+    owner_name: prev && !prev.deleted ? prev.owner_name : user.display_name,
   };
   await encolar('parcela', item);
   return item;
@@ -149,6 +151,15 @@ export function puedeEditar(nota) {
   return nota.author_id === user?.id || user?.is_admin;
 }
 
+// Una tierra la cambia (nombre, quitar) su dueño o el administrador.
+export function puedeEditarParcela(p) {
+  return !p.owner_id || p.owner_id === user?.id || !!user?.is_admin;
+}
+
+export function esMia(p) {
+  return !p.owner_id || p.owner_id === user?.id;
+}
+
 // ---- Sincronización ----
 let syncTimer = null;
 let syncPromise = null;
@@ -172,8 +183,10 @@ async function doSync() {
   try {
     const outbox = await myDb.all('outbox');
     const since = (await myDb.get('meta', 'since'))?.v || 0;
+    const vis = (await myDb.get('meta', 'vis'))?.v ?? null;
     const body = {
       since,
+      vis,
       parcelas: outbox.filter((o) => o.kind === 'parcela').map((o) => o.data),
       notas: outbox.filter((o) => o.kind === 'nota').map((o) => o.data),
     };
@@ -191,6 +204,19 @@ async function doSync() {
     }
     const pendientes = new Set(after.keys());
 
+    // Copia completa (primera vez, o han cambiado lo que puedo ver): se quita lo que
+    // ya no llega, salvo lo que aún está pendiente de enviar.
+    if (res.completa) {
+      const llegan = new Set(res.parcelas.map((p) => p.key));
+      for (const key of [...state.parcelas.keys()]) {
+        if (!llegan.has(key) && !pendientes.has(`parcela:${key}`)) { await myDb.del('parcelas', key); state.parcelas.delete(key); }
+      }
+      const llegaN = new Set(res.notas.map((n) => n.id));
+      for (const id of [...state.notas.keys()]) {
+        if (!llegaN.has(id) && !pendientes.has(`nota:${id}`)) { await myDb.del('notas', id); state.notas.delete(id); }
+      }
+    }
+
     for (const p of res.parcelas) {
       if (pendientes.has(`parcela:${p.key}`)) continue;
       if (p.deleted) { await myDb.del('parcelas', p.key); state.parcelas.delete(p.key); } else {
@@ -206,13 +232,19 @@ async function doSync() {
     // Rechazados: se recarga todo la próxima vez para volver al estado del servidor.
     const rejected = (res.rejected?.parcelas?.length || 0) + (res.rejected?.notas?.length || 0);
     await myDb.put('meta', { k: 'since', v: rejected ? 0 : res.rev });
+    await myDb.put('meta', { k: 'vis', v: res.vis });
     state.ultimaSync = Date.now();
     await myDb.put('meta', { k: 'ultimaSync', v: state.ultimaSync });
     state.pendientes = await myDb.count('outbox');
     state.online = true;
     emit('change', { all: true });
     if (rejected) {
-      emit('rechazados', rejected);
+      // Lo rechazado se quita de la cola; la siguiente sincronización completa
+      // devuelve el estado real del servidor.
+      for (const k of res.rejected.parcelas) await myDb.del('outbox', `parcela:${k}`);
+      for (const k of res.rejected.notas) await myDb.del('outbox', `nota:${k}`);
+      state.pendientes = await myDb.count('outbox');
+      emit('rechazados', res.motivos || []);
       programarSync(500);
     }
   } catch (e) {

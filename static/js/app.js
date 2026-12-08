@@ -209,7 +209,14 @@ $('#sync-chip').addEventListener('click', async () => {
 
 store.events.addEventListener('status', renderEstado);
 store.events.addEventListener('change', () => renderTodo());
-store.events.addEventListener('rechazados', () => toast('Algún cambio no se ha podido guardar (falta de permisos o datos no válidos).', { error: true }));
+store.events.addEventListener('rechazados', (e) => {
+  const motivos = e.detail || [];
+  if (motivos.some((m) => m.motivo === 'ajena')) {
+    toast('Esa tierra ya la tiene marcada otro usuario. Pídele que te comparta sus tierras.', { error: true, timeout: 8000 });
+  } else {
+    toast('Algún cambio no se ha podido guardar (falta de permisos o datos no válidos).', { error: true });
+  }
+});
 
 function renderTodo() {
   renderEstado();
@@ -225,7 +232,7 @@ function renderTodo() {
 function grupos() {
   const map = new Map();
   for (const p of store.parcelasActivas()) {
-    const ref = parcelaRef(p.props);
+    const ref = `${parcelaRef(p.props)}|${p.owner_id || 0}`;
     if (!map.has(ref)) map.set(ref, { ref, recintos: [], ha: 0 });
     const g = map.get(ref);
     g.recintos.push(p);
@@ -239,6 +246,10 @@ function grupos() {
     g.pueblo = first.pueblo || puebloDe(first.props);
     g.props = first.props;
     g.keys = new Set(g.recintos.map((r) => r.key));
+    g.owner_id = first.owner_id;
+    g.owner_name = first.owner_name;
+    g.mia = store.esMia(first);
+    g.editable = store.puedeEditarParcela(first);
   }
   return [...map.values()];
 }
@@ -419,6 +430,8 @@ function renderSheet() {
       el('dl', { class: 'kv' },
         el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(mia.ha) }),
         el('dt', { text: 'Titular' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorFor(mia.titular || mia.pueblo)}` }), ' ', mia.titular || '—'),
+        store.esMia(mia) ? null : el('dt', { text: 'De' }),
+        store.esMia(mia) ? null : el('dd', { text: `${mia.owner_name || 'otro usuario'} (compartida contigo)` }),
         el('dt', { text: 'Notas' }), el('dd', { text: String(notas.length) })),
       el('div', { class: 'btn-row' },
         el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: f.id }) }),
@@ -734,6 +747,7 @@ function dialogoCapas() {
 // ============================================================================
 
 let filtroTierras = '';
+let filtroDueno = '';
 
 function renderTierras() {
   const cont = $('#tierras-content');
@@ -763,8 +777,19 @@ function renderTierras() {
     });
     cont.append(campo('Buscar', buscar));
   }
+  // Si se ven tierras de varias personas (compartidas, o el administrador), filtro por dueño.
+  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : (g.owner_name || 'Otro usuario')])).entries()];
+  if (duenos.length > 1) {
+    const sel = el('select', {},
+      el('option', { value: '', text: 'Todas' }),
+      duenos.sort((a, b) => (a[1] === 'Mías' ? -1 : b[1] === 'Mías' ? 1 : a[1].localeCompare(b[1], 'es')))
+        .map(([id, nombre]) => el('option', { value: String(id), text: nombre, selected: filtroDueno === String(id) })));
+    sel.addEventListener('change', () => { filtroDueno = sel.value; renderTierras(); });
+    cont.append(campo('Ver tierras de', sel));
+  }
   const f = filtroTierras.trim().toLowerCase();
-  const visibles = gs.filter((g) => !f || `${nombreGrupo(g)} ${g.pueblo} ${g.titular} ${g.props.poligono} ${g.props.parcela}`.toLowerCase().includes(f));
+  const visibles = gs.filter((g) => (!filtroDueno || String(g.owner_id || 0) === filtroDueno)
+    && (!f || `${nombreGrupo(g)} ${g.pueblo} ${g.titular} ${g.owner_name} ${g.props.poligono} ${g.props.parcela}`.toLowerCase().includes(f)));
   const porPueblo = new Map();
   for (const g of visibles) {
     if (!porPueblo.has(g.pueblo)) porPueblo.set(g.pueblo, []);
@@ -785,6 +810,7 @@ function renderTierras() {
           el('span', { class: 'title', text: nombreGrupo(g) }),
           el('span', { class: 'sub' }, [g.nombre ? refLabel(g.props) : null, g.recintos.length > 1 ? `${g.recintos.length} recintos` : null,
             g.titular || null, n ? `${n} nota${n > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '),
+          g.mia ? null : ' ', g.mia ? null : el('span', { class: 'badge', text: `de ${g.owner_name || 'otro usuario'}` }),
           pend ? ' ' : null, pend ? el('span', { class: 'badge pend', text: 'por enviar' }) : null)),
         el('span', { class: 'right', text: fmtHa(g.ha) }),
         el('span', { class: 'chev', 'aria-hidden': 'true', text: '›' }))));
@@ -803,6 +829,7 @@ function abrirTierra(ref) {
     el('dl', { class: 'kv' },
       el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(g.ha) }),
       el('dt', { text: 'Titular' }), el('dd', { text: g.titular || '—' }),
+      el('dt', { text: 'De' }), el('dd', { text: g.mia ? 'Tuya' : `${g.owner_name || 'otro usuario'}${store.currentUser()?.is_admin ? '' : ' (compartida contigo)'}` }),
       el('dt', { text: 'Recintos' }), el('dd', { text: g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ') })),
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: g.recintos[0].key }) }),
@@ -816,9 +843,37 @@ function abrirTierra(ref) {
       el('button', { class: 'btn', type: 'button', text: 'Imprimir o PDF', onclick: () => dialogoImprimir(g) })),
     el('h3', { text: `Notas (${notas.length})`, style: 'margin-top:1.25rem' }),
     notas.length ? el('div', {}, notas.map(tarjetaNota)) : el('p', { class: 'muted', text: 'Sin notas todavía.' }),
-    el('div', { class: 'btn-row' },
+    g.editable ? el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre o titular', onclick: () => editarTierra(g) }),
-      el('button', { class: 'btn btn-danger', type: 'button', text: 'Ya no es mía', onclick: () => quitarTierra(g) })));
+      store.currentUser()?.is_admin ? el('button', { class: 'btn', type: 'button', text: 'Cambiar dueño', onclick: () => cambiarDueno(g) }) : null,
+      el('button', { class: 'btn btn-danger', type: 'button', text: g.mia ? 'Ya no es mía' : 'Quitar tierra', onclick: () => quitarTierra(g) }))
+      : el('p', { class: 'muted', style: 'margin-top:1rem', text: 'Es una tierra compartida contigo: puedes verla y escribir notas, pero solo su dueño puede cambiarla.' }));
+}
+
+async function cambiarDueno(g) {
+  let usuarios = [];
+  try { usuarios = (await api('/api/usuarios/nombres')).usuarios; } catch (e) {
+    toast(e instanceof OfflineError ? 'Necesitas conexión para esto.' : e.message, { error: true });
+    return;
+  }
+  const sel = el('select', {}, usuarios.map((u) => el('option', { value: u.id, text: u.display_name, selected: u.id === g.owner_id })));
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const form = el('form', {},
+    el('p', { text: `«${nombreGrupo(g)}» pasará a ser del usuario que elijas. Él la verá como suya y podrá cambiarla.` }),
+    campo('Nuevo dueño', sel), error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => abrirTierra(g.ref) }),
+      el('button', { class: 'btn btn-primary', type: 'submit', text: 'Cambiar dueño' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/parcelas/propietario', { method: 'POST', body: { keys: [...g.keys], owner_id: Number(sel.value) } });
+      await store.sincronizar();
+      toast('Dueño cambiado.');
+      cerrarDialogo();
+    } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
+  });
+  abrirDialogo('Cambiar dueño', form);
 }
 
 function dialogoImprimir(g, volver = () => abrirTierra(g.ref)) {
@@ -1038,6 +1093,7 @@ function menuCuenta() {
     el('ul', { class: 'menu' },
       item('Accesibilidad (tamaño de letra, contraste…)', dialogoAccesibilidad),
       item('Usar sin conexión (descargar mapas)', dialogoOffline),
+      item('Compartir mis tierras', dialogoCompartir),
       item('Cambiar mi nombre o contraseña', dialogoPerfil),
       u?.is_admin ? item('Usuarios', dialogoUsuarios) : null,
       u?.is_admin ? item('Pueblos y titulares', () => dialogoPueblos()) : null,
@@ -1180,6 +1236,41 @@ function confirmarEnLinea(zona, texto) {
         el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar', onclick: () => { caja.remove(); resolve(true); } })));
     zona.replaceChildren(caja);
   });
+}
+
+// ---- Compartir ----
+async function dialogoCompartir() {
+  let usuarios; let estado;
+  try {
+    [usuarios, estado] = await Promise.all([api('/api/usuarios/nombres'), api('/api/compartir')]);
+  } catch (e) {
+    abrirDialogo('Compartir mis tierras', el('p', { class: 'form-error', text: e instanceof OfflineError ? 'Necesitas conexión para esto.' : e.message }));
+    return;
+  }
+  const yo = store.currentUser()?.id;
+  const otros = usuarios.usuarios.filter((u) => u.id !== yo);
+  const checks = otros.map((u) => {
+    const input = el('input', { type: 'checkbox', checked: estado.con.includes(u.id), value: u.id });
+    return { u, input, label: el('label', { class: 'check' }, input, el('span', { text: u.display_name })) };
+  });
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const form = el('form', {},
+    el('p', { text: 'Las personas que marques verán todas tus tierras y sus notas, y podrán escribir notas en ellas con su nombre. No podrán cambiarlas ni quitarlas.' }),
+    otros.length ? el('div', {}, checks.map((c) => c.label)) : el('p', { class: 'muted', text: 'No hay más usuarios. El administrador puede crearlos en «Usuarios».' }),
+    estado.conmigo.length ? el('p', { class: 'muted', style: 'margin-top:1rem', text: `Comparten sus tierras contigo: ${estado.conmigo.map((u) => u.display_name).join(', ')}.` }) : null,
+    error,
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
+      otros.length ? el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' }) : null));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/compartir', { method: 'PUT', body: { user_ids: checks.filter((c) => c.input.checked).map((c) => c.u.id) } });
+      toast('Guardado. Lo verán la próxima vez que se sincronice su app.');
+      cerrarDialogo();
+    } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
+  });
+  abrirDialogo('Compartir mis tierras', form);
 }
 
 // ---- Perfil ----

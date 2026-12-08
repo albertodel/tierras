@@ -11,7 +11,7 @@ import unicodedata
 
 from . import auth, catastro, db, sigpac, tiles
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -235,6 +235,8 @@ def create_app():
                 return err("password_invalida", problem)
         conn.execute("UPDATE users SET display_name = ?, is_admin = ?, active = ? WHERE id = ?",
                      (display, is_admin, active, uid))
+        if is_admin != row["is_admin"]:
+            db.subir_vis(conn, [uid])
         if data.get("password"):
             conn.execute("UPDATE users SET pass_hash = ? WHERE id = ?", (auth.hash_password(data["password"]), uid))
             conn.execute("DELETE FROM tokens WHERE user_id = ?", (uid,))
@@ -255,7 +257,10 @@ def create_app():
             return err("no_existe", "Ese usuario no existe.", 404)
         if row["is_admin"] and _admins_left(conn, uid) == 0:
             return err("ultimo_admin", "Tiene que quedar al menos un administrador activo.")
+        # Sus tierras pasan al administrador que lo borra (sus notas se conservan).
+        conn.execute("UPDATE parcelas SET owner_id = ?, rev = ? WHERE owner_id = ?", (g.user["id"], db.next_rev(conn), uid))
         conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+        db.subir_vis(conn)
         conn.commit()
         return jsonify(ok=True)
 
@@ -368,29 +373,59 @@ def create_app():
         resp.headers["Cache-Control"] = "public, max-age=2592000"
         return resp
 
+    # --- Visibilidad: cada uno ve lo suyo y lo que le comparten; el admin, todo ----------
+    def visibles(user):
+        if user["is_admin"]:
+            return None
+        ids = {user["id"]}
+        ids.update(r["owner_id"] for r in db.connect().execute(
+            "SELECT owner_id FROM compartidos WHERE user_id = ?", (user["id"],)))
+        return ids
+
+    def filtro_parcelas(vis, alias="p"):
+        if vis is None:
+            return "1=1", []
+        ph = ",".join("?" * len(vis))
+        return f"{alias}.owner_id IN ({ph})", list(vis)
+
+    def filtro_notas(vis):
+        if vis is None:
+            return "1=1", []
+        ph = ",".join("?" * len(vis))
+        return (f"(n.author_id IN ({ph}) OR n.parcela_key IN (SELECT key FROM parcelas WHERE owner_id IN ({ph})))",
+                list(vis) * 2)
+
     # --- Sincronización -------------------------------------------------------------------
     def parcela_out(r):
         return {"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
                 "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
-                "deleted": bool(r["deleted"]), "updated_at": r["updated_at"], "rev": r["rev"]}
+                "deleted": bool(r["deleted"]), "updated_at": r["updated_at"], "rev": r["rev"],
+                "owner_id": r["owner_id"], "owner_name": r["owner_name"] or ""}
 
     def nota_out(r):
         return {"id": r["id"], "parcela_key": r["parcela_key"], "fecha": r["fecha"], "texto": r["texto"],
                 "author_id": r["author_id"], "author_name": r["author_name"], "created_at": r["created_at"],
                 "updated_at": r["updated_at"], "deleted": bool(r["deleted"]), "rev": r["rev"]}
 
-    def apply_parcela(conn, item, now):
+    def apply_parcela(conn, item, now, rechazos):
         props = item.get("props") or {}
         geom = item.get("geom") or {}
         key = _str(item.get("key"), 80)
         if not key or sigpac.ref_key(props) != key:
-            return False
+            return rechazos.append({"key": key, "motivo": "datos"})
         if geom.get("type") not in ("Polygon", "MultiPolygon") or len(json.dumps(geom)) > MAX_GEOM_BYTES:
-            return False
+            return rechazos.append({"key": key, "motivo": "datos"})
         updated = min(int(item.get("updated_at") or now), now + 300_000)
-        existing = conn.execute("SELECT updated_at FROM parcelas WHERE key = ?", (key,)).fetchone()
-        if existing and existing["updated_at"] > updated:
-            return True  # la versión del servidor es más reciente; el cliente la recibirá
+        existing = conn.execute("SELECT updated_at, owner_id, deleted FROM parcelas WHERE key = ?", (key,)).fetchone()
+        owner = g.user["id"]
+        if existing:
+            ajena = existing["owner_id"] not in (None, g.user["id"])
+            if ajena and not existing["deleted"] and not g.user["is_admin"]:
+                return rechazos.append({"key": key, "motivo": "ajena"})
+            if not existing["deleted"] or g.user["is_admin"]:
+                owner = existing["owner_id"] or owner   # al editar se conserva el dueño
+            if existing["updated_at"] > updated and not (existing["deleted"] and ajena):
+                return None  # la versión del servidor es más reciente; el cliente la recibirá
         clean_props = {f: int(props.get(f) or 0) for f in sigpac.REF_FIELDS}
         for extra in ("pendiente_media", "altitud", "uso_sigpac"):
             if props.get(extra) is not None:
@@ -400,46 +435,50 @@ def create_app():
         clean_props["key"] = key
         rev = db.next_rev(conn)
         conn.execute(
-            "INSERT INTO parcelas(key, nombre, titular, pueblo, props, geom, ha, deleted, updated_at, updated_by, rev)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET nombre=excluded.nombre,"
+            "INSERT INTO parcelas(key, nombre, titular, pueblo, props, geom, ha, deleted, updated_at, updated_by, rev,"
+            " owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET nombre=excluded.nombre,"
             " titular=excluded.titular, pueblo=excluded.pueblo, props=excluded.props, geom=excluded.geom,"
             " ha=excluded.ha, deleted=excluded.deleted, updated_at=excluded.updated_at,"
-            " updated_by=excluded.updated_by, rev=excluded.rev",
+            " updated_by=excluded.updated_by, rev=excluded.rev, owner_id=excluded.owner_id",
             (key, _str(item.get("nombre"), 80), _str(item.get("titular"), 60), _str(item.get("pueblo"), 60),
              json.dumps(clean_props), json.dumps(geom), ha, 1 if item.get("deleted") else 0,
-             updated, g.user["id"], rev))
-        return True
+             updated, g.user["id"], rev, owner))
+        return None
 
-    def apply_nota(conn, item, now):
+    def apply_nota(conn, item, now, rechazos, vis):
         try:
             nid = str(uuid.UUID(str(item.get("id"))))
         except ValueError:
-            return False
+            return rechazos.append({"id": item.get("id"), "motivo": "datos"})
         fecha = _str(item.get("fecha"), 10)
         if not DATE_RE.match(fecha):
-            return False
+            return rechazos.append({"id": nid, "motivo": "datos"})
         texto = str(item.get("texto") or "")[:MAX_TEXT]
+        parcela_key = _str(item.get("parcela_key"), 80) or None
+        if parcela_key and vis is not None:
+            row = conn.execute("SELECT owner_id FROM parcelas WHERE key = ?", (parcela_key,)).fetchone()
+            if row and row["owner_id"] not in vis:
+                return rechazos.append({"id": nid, "motivo": "ajena"})
         updated = min(int(item.get("updated_at") or now), now + 300_000)
         existing = conn.execute("SELECT author_id, updated_at, created_at FROM notas WHERE id = ?", (nid,)).fetchone()
         if existing:
             if existing["author_id"] != g.user["id"] and not g.user["is_admin"]:
-                return False
+                return rechazos.append({"id": nid, "motivo": "permiso"})
             if existing["updated_at"] > updated:
-                return True
+                return None
         if not texto.strip() and not item.get("deleted"):
-            return False
+            return rechazos.append({"id": nid, "motivo": "datos"})
         rev = db.next_rev(conn)
         if existing:
             conn.execute("UPDATE notas SET parcela_key=?, fecha=?, texto=?, updated_at=?, deleted=?, rev=? "
-                         "WHERE id=?", (_str(item.get("parcela_key"), 80) or None, fecha, texto, updated,
-                                        1 if item.get("deleted") else 0, rev, nid))
+                         "WHERE id=?", (parcela_key, fecha, texto, updated, 1 if item.get("deleted") else 0, rev, nid))
         else:
             created = min(int(item.get("created_at") or updated), now + 300_000)
             conn.execute("INSERT INTO notas(id, parcela_key, fecha, texto, author_id, author_name, created_at,"
                          " updated_at, deleted, rev) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                         (nid, _str(item.get("parcela_key"), 80) or None, fecha, texto, g.user["id"],
+                         (nid, parcela_key, fecha, texto, g.user["id"],
                           g.user["display_name"], created, updated, 1 if item.get("deleted") else 0, rev))
-        return True
+        return None
 
     @app.post("/api/sync")
     @auth.login_required
@@ -451,29 +490,95 @@ def create_app():
             since = 0
         conn = db.connect()
         now = db.now_ms()
-        rejected = {"parcelas": [], "notas": []}
+        vis = visibles(g.user)
+        rech_p, rech_n = [], []
         try:
             conn.execute("BEGIN IMMEDIATE")
             for item in (data.get("parcelas") or [])[:2000]:
-                if not apply_parcela(conn, item, now):
-                    rejected["parcelas"].append(item.get("key"))
+                apply_parcela(conn, item, now, rech_p)
             for item in (data.get("notas") or [])[:5000]:
-                if not apply_nota(conn, item, now):
-                    rejected["notas"].append(item.get("id"))
+                apply_nota(conn, item, now, rech_n, vis)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+        # Si le han cambiado lo que puede ver (compartir, cambio de dueño...), copia completa.
+        vis_version = conn.execute("SELECT vis_version FROM users WHERE id = ?", (g.user["id"],)).fetchone()[0]
+        completa = since == 0 or data.get("vis") != vis_version
+        desde = 0 if completa else since
         # Se fija la revisión antes de leer, para no saltarse cambios que otro
         # dispositivo confirme mientras tanto (se recibirán en la siguiente sync).
         upto = db.current_rev()
-        deleted_filter = "" if since else " AND deleted = 0"
-        parcelas = conn.execute(f"SELECT * FROM parcelas WHERE rev > ? AND rev <= ?{deleted_filter} ORDER BY rev",
-                                (since, upto)).fetchall()
-        notas = conn.execute(f"SELECT * FROM notas WHERE rev > ? AND rev <= ?{deleted_filter} ORDER BY rev",
-                             (since, upto)).fetchall()
-        return jsonify(rev=upto, parcelas=[parcela_out(r) for r in parcelas],
-                       notas=[nota_out(r) for r in notas], rejected=rejected)
+        borradas = " AND {a}.deleted = 0" if completa else ""
+        fp, ap = filtro_parcelas(vis)
+        fn, an = filtro_notas(vis)
+        parcelas = conn.execute(
+            "SELECT p.*, u.display_name AS owner_name FROM parcelas p LEFT JOIN users u ON u.id = p.owner_id"
+            f" WHERE p.rev > ? AND p.rev <= ? AND {fp}{borradas.format(a='p')} ORDER BY p.rev",
+            [desde, upto] + ap).fetchall()
+        notas = conn.execute(
+            f"SELECT n.* FROM notas n WHERE n.rev > ? AND n.rev <= ? AND {fn}{borradas.format(a='n')} ORDER BY n.rev",
+            [desde, upto] + an).fetchall()
+        return jsonify(rev=upto, vis=vis_version, completa=completa,
+                       parcelas=[parcela_out(r) for r in parcelas], notas=[nota_out(r) for r in notas],
+                       rejected={"parcelas": [r["key"] for r in rech_p], "notas": [r["id"] for r in rech_n]},
+                       motivos=rech_p + rech_n)
+
+    # --- Compartir y dueños -------------------------------------------------------------
+    @app.get("/api/usuarios/nombres")
+    @auth.login_required
+    def nombres_usuarios():
+        rows = db.connect().execute("SELECT id, display_name FROM users WHERE active = 1 ORDER BY display_name")
+        return jsonify(usuarios=[{"id": r["id"], "display_name": r["display_name"]} for r in rows])
+
+    @app.get("/api/compartir")
+    @auth.login_required
+    def get_compartir():
+        conn = db.connect()
+        con = [r["user_id"] for r in conn.execute("SELECT user_id FROM compartidos WHERE owner_id = ?", (g.user["id"],))]
+        conmigo = [{"id": r["id"], "display_name": r["display_name"]} for r in conn.execute(
+            "SELECT u.id, u.display_name FROM compartidos c JOIN users u ON u.id = c.owner_id WHERE c.user_id = ?"
+            " ORDER BY u.display_name", (g.user["id"],))]
+        return jsonify(con=con, conmigo=conmigo)
+
+    @app.put("/api/compartir")
+    @auth.login_required
+    def put_compartir():
+        data = request.get_json(silent=True) or {}
+        try:
+            nuevos = {int(u) for u in data.get("user_ids") or []} - {g.user["id"]}
+        except (TypeError, ValueError):
+            return err("usuarios", "Lista de usuarios no válida.")
+        conn = db.connect()
+        validos = {r["id"] for r in conn.execute("SELECT id FROM users")}
+        nuevos &= validos
+        antes = {r["user_id"] for r in conn.execute("SELECT user_id FROM compartidos WHERE owner_id = ?", (g.user["id"],))}
+        conn.execute("DELETE FROM compartidos WHERE owner_id = ?", (g.user["id"],))
+        for uid in nuevos:
+            conn.execute("INSERT INTO compartidos(owner_id, user_id) VALUES (?, ?)", (g.user["id"], uid))
+        db.subir_vis(conn, antes ^ nuevos)
+        conn.commit()
+        return get_compartir()
+
+    @app.post("/api/parcelas/propietario")
+    @auth.admin_required
+    def cambiar_propietario():
+        data = request.get_json(silent=True) or {}
+        conn = db.connect()
+        try:
+            owner = int(data.get("owner_id"))
+        except (TypeError, ValueError):
+            return err("usuario", "Elige un usuario.")
+        if not conn.execute("SELECT 1 FROM users WHERE id = ?", (owner,)).fetchone():
+            return err("usuario", "Ese usuario no existe.", 404)
+        keys = [_str(k, 80) for k in (data.get("keys") or [])][:500]
+        conn.execute("BEGIN IMMEDIATE")
+        for k in keys:
+            # No se toca updated_at: así no se pierde un cambio hecho sin conexión justo antes.
+            conn.execute("UPDATE parcelas SET owner_id = ?, rev = ? WHERE key = ?", (owner, db.next_rev(conn), k))
+        db.subir_vis(conn)
+        conn.commit()
+        return jsonify(ok=True, cambiadas=len(keys))
 
     @app.errorhandler(404)
     def not_found(e):
