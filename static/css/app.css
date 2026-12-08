@@ -90,7 +90,8 @@ p { margin: 0 0 0.75rem; }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+/* Solo los iconos de la app: el SVG donde Leaflet dibuja los recintos no debe heredar esto */
+svg.ico { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .noscript { padding: 2rem; text-align: center; }
 
 /* ---- Botones ---- */
@@ -161,7 +162,7 @@ main { flex: 1; position: relative; overflow: hidden; }
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.15rem;
   border: 0; background: none; color: var(--muted); font-size: 0.9rem; font-weight: 600; cursor: pointer; min-height: var(--tap);
 }
-.tab svg { width: 1.7rem; height: 1.7rem; }
+.tab svg.ico { width: 1.7rem; height: 1.7rem; }
 .tab[aria-current="page"] { color: var(--primary); }
 .tab[aria-current="page"] svg { stroke-width: 2.6; }
 
@@ -241,7 +242,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .chev { color: var(--muted); font-size: 1.5rem; }
 .dot { width: 1.1rem; height: 1.1rem; border-radius: 50%; flex: none; border: 2px solid rgb(0 0 0 / 0.25); }
 .empty { text-align: center; padding: 2rem 1rem; color: var(--muted); }
-.empty svg { width: 3rem; height: 3rem; margin-bottom: 0.5rem; }
+.empty svg.ico { width: 3rem; height: 3rem; margin-bottom: 0.5rem; }
 .badge { display: inline-block; border-radius: 999px; padding: 0.05rem 0.55rem; font-size: 0.85rem; font-weight: 700; background: var(--surface-2); color: var(--text); }
 .badge.pend { background: var(--warn-bg); color: var(--warn-text); }
 

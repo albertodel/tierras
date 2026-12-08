@@ -21,6 +21,7 @@ export function el(tag, attrs = {}, ...children) {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export function icon(paths) {
   const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'ico');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   for (const d of paths) {
