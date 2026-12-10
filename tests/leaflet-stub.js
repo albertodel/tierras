@@ -55,7 +55,7 @@
     geoJSON(obj, opts) {
       const handlers = {};
       const l = chain({
-        obj, opts, on(ev, fn) { handlers[ev] = fn; return l; }, click() { handlers.click?.({}); },
+        obj, opts, on(ev, fn) { handlers[ev] = fn; return l; }, click(ev) { handlers.click?.(ev || {}); },
         addTo(g) { g._add?.(l); layers.push(l); return l; }, bindTooltip(c) { l.tooltip = c; return l; },
         openTooltip() {}, closeTooltip() {}, getBounds: () => geoBounds(obj),
       });

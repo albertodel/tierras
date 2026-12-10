@@ -4,7 +4,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 
 - **Mapa** con la foto aérea del PNOA (IGN) y los recintos SIGPAC. Tocas un recinto y pulsas **«Es mía»**, o lo buscas por pueblo, polígono y parcela.
 - **Mis tierras**: lista por pueblo con las hectáreas (calculadas a partir del recinto, son aproximadas).
-- **Medir** distancias y superficies tocando el mapa o caminando con el GPS.
+- **Medir** distancias y superficies tocando el mapa o caminando con el GPS, y **tierras**: superficie y perímetro de una o varias (Ctrl + clic o «Seleccionar varias»), con el total y, si son colindantes, el perímetro del conjunto.
 - **Cómo llegar** (abre Google Maps), **coordenadas** (decimales y UTM) del punto tocado o mantenido pulsado.
 - **Capas**: foto aérea o mapa, recintos SIGPAC y **parcelas del Catastro** (WMS de la D. G. del Catastro, a través de la Pi). Con solo el Catastro visible, al tocar una parcela se ven su referencia catastral, superficie y cultivos (servicios OVC + WFS INSPIRE), con enlace a la Sede e impresión.
 - Tocar fuera de un recinto cierra la ficha y quita la selección.

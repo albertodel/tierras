@@ -24,6 +24,10 @@ FAKE = [
     {"type": "Feature", "id": 3, "geometry": square(-3.6, 41.75),
      "properties": {"dn_pk": 3, "provincia": 9, "municipio": 55, "agregado": 0, "zona": 0,
                     "poligono": 1, "parcela": 7, "recinto": 1, "pendiente_media": 1.0, "altitud": 850}},
+    # pegado al este de La Hoya (5/12/1): comparten la linde x = -3.499
+    {"type": "Feature", "id": 4, "geometry": square(-3.499, 41.800),
+     "properties": {"dn_pk": 4, "provincia": 9, "municipio": 174, "agregado": 0, "zona": 0,
+                    "poligono": 6, "parcela": 1, "recinto": 1, "pendiente_media": 2.5, "altitud": 902}},
 ]
 
 
@@ -154,7 +158,7 @@ def test_recintos_y_busqueda(client):
     r = client.get("/api/sigpac/recintos?bbox=-3.505,41.795,-3.495,41.805", headers=auth(token))
     assert r.status_code == 200, r.json
     keys = sorted(f["id"] for f in r.json["features"])
-    assert keys == ["9-174-0-0-5-12-1", "9-174-0-0-5-12-2"]
+    assert keys == ["9-174-0-0-5-12-1", "9-174-0-0-5-12-2", "9-174-0-0-6-1-1"]
     ha = r.json["features"][0]["properties"]["ha"]
     assert 0.8 < ha < 1.0  # 0,001° x 0,001° a 41,8° N ≈ 0,92 ha
     assert client.get("/api/sigpac/recintos?bbox=-4,41,-3,42", headers=auth(token)).status_code == 400

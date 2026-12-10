@@ -308,3 +308,10 @@ progress { width: 100%; height: 1.4rem; accent-color: var(--primary); }
   #print-area .print-notas li { margin-bottom: 1.5mm; white-space: pre-wrap; break-inside: avoid; }
   #print-area .print-pie { margin-top: 5mm; font-size: 9pt; color: #555; }
 }
+
+.medidas { margin: 0.3rem 0; }
+.medida-tierra { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0; border-bottom: 1px solid var(--border); }
+.medida-tierra .sub { display: block; color: var(--muted); font-size: 0.95rem; }
+.medida-tierra .icon-btn { min-width: 2.5rem; min-height: 2.5rem; font-size: 1rem; }
+.conjunto { margin-top: 0.4rem; }
+.conjunto p { margin: 0.2rem 0; }

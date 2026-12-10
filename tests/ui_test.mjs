@@ -185,6 +185,28 @@ ok((await page.textContent('#medir-panel')).includes('faltan'), 'deshacer punto'
 await page.click('#medir-panel >> text=Terminar');
 ok(await page.isHidden('#medir-panel'), 'termina la medición');
 
+// 9b2. Medir tierras: una, otra (sustituye), varias con Ctrl y colindantes
+const capa = (id) => `window.__L_layers.filter((l) => l.obj.id === '${id}').pop()`;
+await page.click('#btn-medir');
+await page.click('#medir-panel >> text=Tierras');
+await page.evaluate(`${capa('9-174-0-0-5-12-1')}.click({ latlng: { lat: 41.8005, lng: -3.4995 } })`);
+let pm = await page.textContent('#medir-panel');
+ok(pm.includes('1. La Hoya') && pm.includes('0,92 ha') && pm.includes('perímetro 387 m'), 'mide una tierra (superficie y perímetro)');
+await page.evaluate(`${capa('9-174-0-0-6-1-1')}.click({ latlng: { lat: 41.8005, lng: -3.4985 } })`);
+pm = await page.textContent('#medir-panel');
+ok(pm.includes('1. Pol. 6 · Parc. 1') && !pm.includes('La Hoya'), 'tocar otra sustituye a la anterior');
+await page.evaluate(`${capa('9-174-0-0-5-12-1')}.click({ latlng: { lat: 41.8005, lng: -3.4995 }, originalEvent: { ctrlKey: true } })`);
+pm = await page.textContent('#medir-panel');
+ok(pm.includes('2. La Hoya') && pm.includes('Total: 1,83 ha') && pm.includes('Son colindantes') && pm.includes('perímetro 553 m'), `Ctrl + clic añade y calcula el conjunto (${pm.match(/Conjunto:[^]*?m(?=\s|$)/)?.[0] || ''})`);
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${SHOTS}/22-medir-tierras.png` });
+await page.check('#medir-panel input[type=checkbox]');
+await page.evaluate(`${capa('9-174-0-0-6-1-1')}.click({ latlng: { lat: 41.8005, lng: -3.4985 } })`);
+pm = await page.textContent('#medir-panel');
+ok(pm.includes('1. La Hoya') && !pm.includes('Pol. 6') && !pm.includes('Total'), 'con «Seleccionar varias», tocar una seleccionada la quita');
+ok(!pm.includes('null'), 'panel de tierras sin «null»');
+await page.click('#medir-panel >> text=Terminar');
+
 // 9c. Coordenadas, cómo llegar y mantener pulsado
 await page.evaluate(() => window.__map.fire('contextmenu', { latlng: { lat: 41.8, lng: -3.5 } }));
 await page.waitForSelector('#sheet:not([hidden])');

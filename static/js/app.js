@@ -685,10 +685,11 @@ function cerrarMedir() {
 function pintarMedir(r) {
   const panel = $('#medir-panel');
   const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Qué medir' },
-    [['distancia', 'Distancia'], ['superficie', 'Superficie']].map(([m, t]) => el('button', {
+    [['distancia', 'Distancia'], ['superficie', 'Superficie'], ['tierras', 'Tierras']].map(([m, t]) => el('button', {
       class: 'btn', type: 'button', text: t, 'aria-pressed': String(modoMedir === m),
       onclick: () => { modoMedir = m; mapa.iniciarMedicion(m, pintarMedir); },
     })));
+  if (r.modo === 'tierras') { pintarMedirTierras(panel, seg, r); return; }
   let resultado;
   if (r.modo === 'distancia') {
     resultado = r.puntos < 2
@@ -712,6 +713,58 @@ function pintarMedir(r) {
       } }) : null,
       el('button', { class: 'btn btn-primary', type: 'button', text: 'Terminar', onclick: cerrarMedir })),
     r.gps || r.puntos ? null : el('p', { class: 'muted', style: 'margin:0.6rem 0 0', text: 'Consejo: con «Dónde estoy» activado puedes poner puntos caminando por la linde.' }));
+}
+
+// Medir tierras: tocar una (o varias) y ver superficie, perímetro y, si se tocan, el conjunto.
+function pintarMedirTierras(panel, seg, r) {
+  mapa.setVarias(r.varias, tierraVaciaMedir);
+  const varias = el('input', { type: 'checkbox', checked: r.varias });
+  varias.addEventListener('change', () => { mapa.setVarias(varias.checked); });
+  const medida = (t) => `${fmtHa(t.areaM2 / 10000)} · perímetro ${fmtDist(t.perimetroM)}`;
+  const lista = r.tierras.map((t) => el('li', { class: 'medida-tierra' },
+    el('span', { class: 'dot', style: `background:${t.color}` }),
+    el('span', { class: 'grow' }, el('strong', { text: `${t.n}. ${t.nombre}` }), el('span', { class: 'sub', text: medida(t) })),
+    r.tierras.length > 1 ? el('button', { class: 'icon-btn', type: 'button', 'aria-label': `Quitar ${t.nombre}`, text: '✕', onclick: () => mapa.quitarTierraMedida(t.id) }) : null));
+  let conjunto = null;
+  if (r.tierras.length > 1) {
+    const total = r.tierras.reduce((s, t) => s + t.areaM2, 0);
+    const juntos = r.grupos.filter((g) => g.indices.length > 1);
+    const nombres = (g) => g.indices.map((i) => i + 1).join(', ').replace(/, (\d+)$/, ' y $1');
+    conjunto = el('div', { class: 'conjunto' },
+      el('p', { class: 'resultado', style: 'font-size:1.25rem' }, `Total: ${fmtHa(total / 10000)}`,
+        el('small', { text: `${r.tierras.length} tierras` })),
+      juntos.length === 0
+        ? el('p', { class: 'muted', text: 'No son colindantes (no comparten linde).' })
+        : juntos.map((g) => el('p', {},
+          el('strong', { text: juntos.length === 1 && g.indices.length === r.tierras.length ? 'Son colindantes. Conjunto: ' : `Colindantes ${nombres(g)}. Conjunto: ` }),
+          `${fmtHa(g.areaM2 / 10000)} · perímetro ${fmtDist(g.perimetroM)}`)));
+  }
+  rellenar(panel,
+    seg,
+    el('label', { class: 'check', style: 'min-height:2.5rem' }, varias, el('span', { text: 'Seleccionar varias (en el ordenador: Ctrl + clic)' })),
+    el('div', { 'aria-live': 'polite' },
+      r.tierras.length ? el('ul', { class: 'list medidas' }, lista)
+        : el('p', { class: 'muted', text: 'Toca una tierra en el mapa para ver su superficie y su perímetro.' }),
+      conjunto),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Empezar de nuevo', disabled: !r.tierras.length, onclick: mapa.borrarMedicion }),
+      el('button', { class: 'btn btn-primary', type: 'button', text: 'Terminar', onclick: cerrarMedir })));
+}
+
+// Tocar una zona sin recinto en «Medir tierras»: con solo el Catastro visible, se mide
+// la parcela catastral de ese punto.
+async function tierraVaciaMedir(latlng, multiple) {
+  const capas = mapa.getCapas();
+  if (!(capas.catastro && !capas.recintos)) {
+    toast('Toca dentro de una tierra. Si no ves los recintos, acerca el mapa.');
+    return;
+  }
+  try {
+    const d = await api(`/api/catastro/punto?lat=${latlng.lat.toFixed(7)}&lon=${latlng.lng.toFixed(7)}`, { timeout: 45000 });
+    mapa.añadirTierra({ id: `catastro:${d.refcat}`, nombre: `Catastro ${d.refcat.slice(0, 7)} ${d.refcat.slice(7)}`, geom: d.geometry }, multiple);
+  } catch (e) {
+    toast(e instanceof OfflineError ? 'Sin conexión: el Catastro necesita internet.' : e.message, { error: true });
+  }
 }
 
 // ---- GPS y capa ----

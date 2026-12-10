@@ -2,7 +2,8 @@
 /* global L */
 import { api, OfflineError } from './api.js';
 import * as store from './store.js';
-import { colorFor, debounce, el } from './util.js';
+import { colorFor, debounce, el, refLabel } from './util.js';
+import { conjuntos, medidasTierra } from './geo.js';
 
 const MIN_ZOOM_RECINTOS = 15;
 const ATTR = 'Recintos: <a href="https://www.fega.gob.es" target="_blank" rel="noopener">SIGPAC · FEGA</a> (CC BY 4.0) · '
@@ -65,7 +66,12 @@ export function init({ onSelectFeature, onLongPress, onMapClick, setHint }) {
   }, 350));
   map.on('zoomend', actualizarEtiquetas);
   // Clic en una zona sin recinto: medir, o lo que decida la app (catastro / deseleccionar).
-  map.on('click', (ev) => { if (medicion) añadirPunto(ev.latlng); else onClicMapa(ev.latlng); });
+  map.on('click', (ev) => {
+    if (!medicion) { onClicMapa(ev.latlng); return; }
+    if (medicion.modo !== 'tierras') { añadirPunto(ev.latlng); return; }
+    // Medir tierras tocando una zona sin recinto: la app decide (p. ej. parcela del Catastro).
+    medicion.onVacio?.(ev.latlng, esMultiple(ev));
+  });
   store.events.addEventListener('change', () => pintarMias());
   pintarMias();
   cargarRecintos();
@@ -169,7 +175,7 @@ function añadirRecintos(features) {
   for (const f of features) {
     if (cargados.has(f.id)) continue;
     const layer = L.geoJSON(f, { style: estiloRecinto, interactive: true, bubblingMouseEvents: false });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(f, false, ev.latlng); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) clicMedicion(f, ev); else onSelect(f, false, ev.latlng); });
     layer.addTo(recintosLayer);
     cargados.set(f.id, { layer, f });
   }
@@ -202,7 +208,7 @@ function pintarMias() {
       style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
       bubblingMouseEvents: false,
     });
-    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) añadirPunto(ev.latlng); else onSelect(feature, true, ev.latlng); });
+    layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) clicMedicion(feature, ev); else onSelect(feature, true, ev.latlng); });
     const label = el('span', { text: p.nombre || `${p.props.poligono}/${p.props.parcela}` });
     layer.bindTooltip(label, { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
     layer.addTo(misLayer);
@@ -272,13 +278,14 @@ export function toggleGPS(onError) {
 }
 
 // ---- Medir distancias y superficies ----
-let medicion = null;   // { modo: 'distancia'|'superficie', puntos: [], capa, onCambio }
+let medicion = null;   // { modo: 'distancia'|'superficie'|'tierras', puntos: [], tierras: [], varias, capa, onCambio }
+const COLORES_MEDIR = ['#ff3d00', '#2979ff', '#00c853', '#d500f9', '#ffab00', '#00b8d4', '#c51162', '#64dd17'];
 
 export const midiendo = () => !!medicion;
 
 export function iniciarMedicion(modo, onCambio) {
   if (!medicion) {
-    medicion = { modo, puntos: [], capa: L.layerGroup().addTo(map), onCambio };
+    medicion = { modo, puntos: [], tierras: [], varias: false, capa: L.layerGroup().addTo(map), onCambio };
     map.doubleClickZoom.disable();
     map.getContainer().classList.add('midiendo');
   }
@@ -303,8 +310,48 @@ export function deshacerPunto() {
 
 export function borrarMedicion() {
   if (!medicion) return;
-  medicion.puntos = [];
+  if (medicion.modo === 'tierras') medicion.tierras = []; else medicion.puntos = [];
   dibujarMedicion();
+}
+
+// ---- Medir tierras ----
+function esMultiple(ev) {
+  const oe = ev?.originalEvent;
+  return !!(medicion?.varias || oe?.ctrlKey || oe?.metaKey);
+}
+
+function clicMedicion(feature, ev) {
+  if (medicion.modo !== 'tierras') { añadirPunto(ev.latlng); return; }
+  const p = store.getState().parcelas.get(feature.id);
+  const props = feature.properties || {};
+  const nombre = (p && !p.deleted && p.nombre) || (props.poligono ? `${refLabel(props)} · Rec. ${props.recinto}` : 'Tierra');
+  añadirTierra({ id: feature.id, nombre, geom: feature.geometry }, esMultiple(ev));
+}
+
+// Selecciona una tierra. Sin «varias»/Ctrl, sustituye a la anterior; con ellos, se
+// añade (o se quita si ya estaba).
+export function añadirTierra(tierra, multiple) {
+  if (!medicion || medicion.modo !== 'tierras') return;
+  const ya = medicion.tierras.findIndex((t) => t.id === tierra.id);
+  if (multiple) {
+    if (ya >= 0) medicion.tierras.splice(ya, 1);
+    else medicion.tierras.push({ ...tierra, ...medidasTierra(tierra.geom) });
+  } else {
+    medicion.tierras = [{ ...tierra, ...medidasTierra(tierra.geom) }];
+  }
+  dibujarMedicion();
+}
+
+export function quitarTierraMedida(id) {
+  if (!medicion) return;
+  medicion.tierras = medicion.tierras.filter((t) => t.id !== id);
+  dibujarMedicion();
+}
+
+export function setVarias(valor, onVacio) {
+  if (!medicion) return;
+  medicion.varias = !!valor;
+  if (onVacio) medicion.onVacio = onVacio;
 }
 
 // Añade la posición del GPS como punto (para medir recorriendo la linde).
@@ -343,6 +390,22 @@ function superficieM2(puntos) {
 function dibujarMedicion() {
   const { modo, puntos, capa } = medicion;
   capa.clearLayers();
+  if (modo === 'tierras') {
+    medicion.tierras.forEach((t, i) => {
+      const color = COLORES_MEDIR[i % COLORES_MEDIR.length];
+      t.color = color;
+      L.geoJSON({ type: 'Feature', properties: {}, geometry: t.geom }, {
+        style: { color, weight: 4, fillColor: color, fillOpacity: 0.25, opacity: 1 }, interactive: false,
+      }).bindTooltip(el('span', { text: String(i + 1) }), { permanent: true, direction: 'center', className: 'parcela-label' })
+        .addTo(capa);
+    });
+    medicion.onCambio?.({
+      modo, varias: medicion.varias,
+      tierras: medicion.tierras.map((t, i) => ({ n: i + 1, id: t.id, nombre: t.nombre, color: t.color, areaM2: t.areaM2, perimetroM: t.perimetroM })),
+      grupos: medicion.tierras.length > 1 ? conjuntos(medicion.tierras) : [],
+    });
+    return;
+  }
   const estilo = { color: '#ff3d00', weight: 4, dashArray: '10 6', interactive: false };
   if (puntos.length > 1) {
     if (modo === 'superficie' && puntos.length > 2) {
