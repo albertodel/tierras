@@ -200,13 +200,17 @@ export function recintosDeParcela(ref, parcelaRef) {
 let colorDe = (p) => colorDueno(p.owner_id);
 export function setColores(fn) { colorDe = fn; pintarMias(); }
 
-// Una etiqueta por tierra (en su recinto más grande), no una por recinto.
-const etiquetas = [];   // [{layer, texto, ha}]
+// Una etiqueta por recinto; al alejarse se ocultan las repetidas (ver actualizarEtiquetas).
+const etiquetas = [];   // [{layer, texto, clave, ha}]
 function pintarMias() {
   if (!map) return;
   misLayer.clearLayers();
   etiquetas.length = 0;
-  const porTierra = new Map();
+  const nombres = new Map();   // nombre de la tierra: el primero que tenga alguno de sus recintos
+  for (const p of store.parcelasActivas()) {
+    const ref = `${parcelaRef(p.props)}|${p.owner_id || 0}`;
+    if (p.nombre && !nombres.has(ref)) nombres.set(ref, p.nombre);
+  }
   for (const p of store.parcelasActivas()) {
     const color = colorDe(p);
     const feature = { type: 'Feature', id: p.key, properties: p.props, geometry: p.geom };
@@ -217,23 +221,16 @@ function pintarMias() {
     layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) clicMedicion(feature, ev); else onSelect(feature, true, ev.latlng); });
     layer.addTo(misLayer);
     const ref = `${parcelaRef(p.props)}|${p.owner_id || 0}`;
-    const t = porTierra.get(ref) || { nombre: '', mayor: null, ha: 0, props: p.props };
-    if (!t.nombre && p.nombre) t.nombre = p.nombre;
-    if (!t.mayor || (p.ha || 0) > t.mayorHa) { t.mayor = layer; t.mayorHa = p.ha || 0; }
-    t.ha += p.ha || 0;
-    porTierra.set(ref, t);
-  }
-  for (const t of porTierra.values()) {
-    const texto = t.nombre || `${t.props.poligono}/${t.props.parcela}`;
-    t.mayor.bindTooltip(el('span', { text: texto }), { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
-    etiquetas.push({ layer: t.mayor, texto, clave: texto.trim().toLowerCase(), ha: t.ha });
+    const texto = nombres.get(ref) || `${p.props.poligono}/${p.props.parcela}`;
+    layer.bindTooltip(el('span', { text: texto }), { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
+    etiquetas.push({ layer, texto, clave: texto.trim().toLowerCase(), ha: p.ha || 0 });
   }
   actualizarEtiquetas();
 }
 
-// Al alejarse, si dos etiquetas con el mismo nombre quedan cerca en la pantalla,
-// solo se ve la de la tierra más grande (así se pueden leer).
-const SEPARACION_PX = 140;
+// Si dos etiquetas con el mismo nombre quedan cerca en la pantalla, solo se ve la
+// del recinto más grande: de lejos queda una y al acercarse vuelven a salir todas.
+const SEPARACION_PX = 160;
 function actualizarEtiquetas() {
   if (!map) return;
   const show = map.getZoom() >= 14;

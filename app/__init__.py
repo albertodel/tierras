@@ -12,7 +12,7 @@ import unicodedata
 
 from . import auth, avisos, catastro, cultivos, db, importexport, sigpac, tiles
 
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000

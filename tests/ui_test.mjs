@@ -150,6 +150,11 @@ const ficha = await page.textContent('dialog');
 ok(ficha.includes('compartida contigo') && !(await page.$('dialog button:text-is("Editar")')), 'tierra compartida: se ve pero no se puede cambiar');
 await page.screenshot({ path: `${SHOTS}/20-compartida.png` });
 await page.click('#dialog-close');
+await page.click('.tab[data-view=mapa]');
+await page.waitForSelector('#leyenda select');
+const modosPapa = await page.$$eval('#leyenda select option', (os) => os.map((o) => `${o.textContent}${o.selected ? '*' : ''}`));
+ok(modosPapa.join('|') === 'Dueño|Cultivo|Mi color*', `usuario con tierras compartidas: puede colorear por dueño y empieza en «Mi color» (${modosPapa.join(' | ')})`);
+await page.click('.tab[data-view=tierras]');
 await page.click('#avatar-btn');
 await page.screenshot({ path: `${SHOTS}/10-cuentas.png` });
 await page.click('dialog .account >> text=Alberto');
@@ -403,8 +408,8 @@ const visibles = async (z) => page.evaluate(async (zoom) => {
 }, z);
 const lejos = await visibles(15);
 const cerca = await visibles(19);
-ok(lejos.filter((t) => t === 'La Hoya').length === 1 && cerca.filter((t) => t === 'La Hoya').length === 2,
-  `etiquetas repetidas: de lejos ${lejos.length}, de cerca ${cerca.length} (una por tierra, no por recinto)`);
+ok(lejos.filter((t) => t === 'La Hoya').length === 1 && cerca.filter((t) => t === 'La Hoya').length === 3,
+  `etiquetas repetidas: de lejos ${lejos.filter((t) => t === 'La Hoya').length} «La Hoya», de cerca ${cerca.filter((t) => t === 'La Hoya').length} (una por recinto)`);
 await page.click('.tab[data-view=tierras]');
 await page.click('#tierras-content button:has-text("Exportar")');
 await page.waitForSelector('dialog >> text=Campaña (para el cultivo)');

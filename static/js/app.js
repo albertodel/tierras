@@ -314,7 +314,16 @@ function cultivoInfo(codigo) {
 function nombreCultivo(codigo) {
   return codigo ? cultivoInfo(codigo)?.nombre || codigo : 'Sin indicar';
 }
+// «Dueño» solo se ofrece al administrador o a quien ve tierras de otros (compartidas).
+function hayOtrosDuenos() {
+  const yo = store.currentUser();
+  return !!yo?.is_admin || store.parcelasActivas().some((p) => p.owner_id && p.owner_id !== yo?.id);
+}
+function modoEfectivo() {
+  return modoColor === 'dueno' && !hayOtrosDuenos() ? 'propio' : modoColor;
+}
 function colorDe(p) {
+  const modoColor = modoEfectivo();
   if (modoColor === 'cultivo') return cultivoInfo(p.cultivos?.[campanaSel])?.color || SIN_CULTIVO;
   if (modoColor === 'propio') return p.color || colorDueno(p.owner_id);
   return colorDueno(p.owner_id);
@@ -325,6 +334,7 @@ const cultivableDe = (p) => (p.sup_cultivable ?? null) !== null ? p.sup_cultivab
 let leyendaAbierta = localStorage.getItem('tierras.leyenda') !== '0';
 
 function itemsLeyenda() {
+  const modoColor = modoEfectivo();
   const yo = store.currentUser();
   const gs = grupos();
   if (modoColor === 'cultivo') {
@@ -386,9 +396,10 @@ function renderLeyenda() {
   let selector = null;
   if (leyendaAbierta && store.parcelasActivas().length) {
     const modo = el('select', { 'aria-label': 'Colorear las tierras por' },
-      MODOS_COLOR.map(([v, t]) => el('option', { value: v, text: t, selected: v === modoColor })));
+      MODOS_COLOR.filter(([v]) => v !== 'dueno' || hayOtrosDuenos())
+        .map(([v, t]) => el('option', { value: v, text: t, selected: v === modoEfectivo() })));
     modo.addEventListener('change', () => setModoColor(modo.value));
-    const camp = modoColor === 'cultivo' ? el('select', { 'aria-label': 'Campaña' },
+    const camp = modoEfectivo() === 'cultivo' ? el('select', { 'aria-label': 'Campaña' },
       listaCampanas(campanaActual()).map((c) => el('option', { value: c, text: c, selected: c === campanaSel }))) : null;
     camp?.addEventListener('change', () => setCampana(camp.value));
     selector = el('div', { class: 'leyenda-modo' }, el('label', {}, el('span', { text: 'Colorear por' }), modo), camp);
