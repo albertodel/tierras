@@ -321,3 +321,16 @@ progress { width: 100%; height: 1.4rem; accent-color: var(--primary); }
 .import-fila input { width: 1.4rem; height: 1.4rem; accent-color: var(--primary); flex: none; }
 .import-fila .badge { white-space: nowrap; }
 .export-campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0 1rem; }
+
+/* ---- Leyenda del mapa ---- */
+.leyenda {
+  position: absolute; left: 0.75rem; bottom: 6.2rem; z-index: 500; max-width: min(17rem, calc(100% - 9rem));
+  background: var(--surface); color: var(--text); border-radius: var(--radius); box-shadow: var(--shadow);
+  font-size: 0.9rem;
+}
+.leyenda:empty { display: none; }
+.leyenda > button { display: flex; align-items: center; gap: 0.4rem; width: 100%; min-height: 2.5rem; padding: 0.3rem 0.8rem;
+  border: 0; background: none; font-weight: 700; cursor: pointer; color: inherit; }
+.leyenda ul { list-style: none; margin: 0; padding: 0 0.8rem 0.6rem; }
+.leyenda li { display: flex; align-items: center; gap: 0.5rem; padding: 0.15rem 0; }
+.leyenda .muestra { width: 1.4rem; height: 0.95rem; border-radius: 0.2rem; flex: none; border: 3px solid currentColor; }

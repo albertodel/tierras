@@ -47,6 +47,7 @@ await page.screenshot({ path: `${SHOTS}/03-hoja-recinto.png` });
 await page.click('text=Marcar toda la parcela');
 await page.waitForSelector('dialog[open]');
 await page.fill('dialog input[placeholder^="Por ejemplo"]', 'La Hoya');
+ok(!(await page.textContent('dialog')).includes('Titular'), 'marcar: sin campo «Titular» de texto libre');
 await page.screenshot({ path: `${SHOTS}/04-marcar.png` });
 await page.click('dialog button[type=submit]');
 await page.waitForFunction(() => !document.querySelector('dialog').open);
@@ -285,7 +286,7 @@ await page.click('dialog >> text=Hecho');
 
 // 9i. Pueblos en orden alfabético (buscador)
 await page.click('#avatar-btn');
-await page.click('dialog >> text=Pueblos y titulares');
+await page.click('dialog >> text=Pueblos');
 await page.click('dialog button:has-text("Añadir pueblo")');
 await page.fill('dialog .card:last-of-type input >> nth=0', 'Alcubilla');
 await page.fill('dialog .card:last-of-type input >> nth=2', '7');
@@ -334,6 +335,33 @@ await page.screenshot({ path: `${SHOTS}/24-exportar.png`, fullPage: true });
 const [descarga] = await Promise.all([page.waitForEvent('download'), page.click('dialog >> button:has-text("Descargar")')]);
 ok(/^mis-tierras-\d{4}-\d{2}-\d{2}\.xlsx$/.test(descarga.suggestedFilename()), `exporta a Excel (${descarga.suggestedFilename()})`);
 await descarga.saveAs('/tmp/shots/export.xlsx');
+
+// 9m. Leyenda y dos usuarios con el mismo nombre
+const ley = await page.textContent('#leyenda');
+ok(ley.includes('Tus tierras') && ley.includes('Papá') && ley.includes('Recintos SIGPAC'), `leyenda del mapa (${ley.replace(/\s+/g, ' ').trim()})`);
+await page.click('#avatar-btn');
+await page.click('dialog >> text=Usuarios');
+await page.click('dialog >> text=Nuevo usuario');
+await page.fill('dialog form input >> nth=0', 'alberto2');
+await page.fill('dialog form input >> nth=1', 'Alberto');
+await page.fill('dialog form input[type=password]', 'campo2026');
+await page.click('dialog button[type=submit]');
+await page.waitForSelector('dialog >> text=@alberto2');
+await page.click('#dialog-close');
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content .list-item:has-text("El Pico")');
+await page.click('dialog >> text=Cambiar dueño');
+await page.waitForSelector('dialog select');
+const opciones = await page.$$eval('dialog select option', (os) => os.map((o) => o.textContent));
+ok(opciones.includes('Alberto (@alberto2)') && opciones.includes('Alberto (@alberto)'), `cambiar dueño distingue nombres iguales (${opciones.join(' | ')})`);
+await page.selectOption('dialog select', { label: 'Alberto (@alberto2)' });
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => document.querySelector('#leyenda').textContent.includes('@alberto2'), null, { timeout: 10000 });
+const ley2 = await page.textContent('#leyenda');
+ok(ley2.includes('Alberto (@alberto2)') && ley2.includes('Tus tierras'), 'la leyenda distingue al otro «Alberto» y tiene su propio color');
+await page.click('.tab[data-view=mapa]');
+await page.waitForTimeout(300);
+await page.screenshot({ path: `${SHOTS}/25-leyenda.png` });
 
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });

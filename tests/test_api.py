@@ -543,3 +543,26 @@ def test_perimetro_conjunto_python():
     a = FAKE[0]["geometry"]; b = FAKE[3]["geometry"]
     assert abs(importexport.perimetro_m([a]) - 387.1) < 1
     assert abs(importexport.perimetro_m([a, b]) - 553) < 1.5
+
+
+def test_dueno_al_marcar(client):
+    token = setup_admin(client)
+    pid, tp = _usuario(client, token, "padre", "Alberto")        # mismo nombre que el admin
+    # el admin marca una tierra a nombre de su padre (sin conexión iría igual, por la sync)
+    r = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [_parcela(FAKE[0], owner_id=pid)]}).json
+    p = r["parcelas"][0]
+    assert p["owner_id"] == pid and p["owner_username"] == "padre"
+    rp = client.post("/api/sync", headers=auth(tp), json={"since": 0}).json
+    assert rp["parcelas"][0]["owner_id"] == pid
+    # un usuario normal no puede poner tierras a nombre de otro: se le asignan a él
+    me = client.get("/api/me", headers=auth(token)).json["user"]["id"]
+    rp = client.post("/api/sync", headers=auth(tp), json={"since": 0, "parcelas": [_parcela(FAKE[3], owner_id=me)]}).json
+    assert {x["key"]: x["owner_id"] for x in rp["parcelas"]}["9-174-0-0-6-1-1"] == pid
+    # el admin pasa la tierra de su padre a sí mismo por la sync: el padre deja de verla
+    vis = rp["vis"]
+    client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [_parcela(FAKE[0], owner_id=me, updated_at=9000)]})
+    rp = client.post("/api/sync", headers=auth(tp), json={"since": rp["rev"], "vis": vis}).json
+    assert rp["completa"] is True and [x["key"] for x in rp["parcelas"]] == ["9-174-0-0-6-1-1"]
+    # en la exportación se distingue a los dos «Alberto»
+    gj = json.loads(client.get("/api/exportar?formato=geojson&campos=dueno", headers=auth(token)).data)
+    assert sorted(f["properties"]["Dueño"] for f in gj["features"]) == ["Alberto (@alberto)", "Alberto (@padre)"]

@@ -8,13 +8,14 @@ import * as offline from './offline.js';
 import * as impresion from './print.js';
 import * as store from './store.js';
 import {
-  colorFor, el, fmtFecha, fmtHa, fmtMes, icon, initials, parcelaRef, refLabel, toast, today,
+  colorDueno, el, fmtFecha, fmtHa, fmtMes, icon, initials, parcelaRef, refLabel, toast, today,
 } from './util.js';
 
 const $ = (sel) => document.querySelector(sel);
 // Como replaceChildren, pero ignorando los huecos (null/undefined/false) en lugar de pintarlos como texto.
 const rellenar = (nodo, ...hijos) => nodo.replaceChildren(...hijos.flat().filter((h) => h !== null && h !== undefined && h !== false));
 let config = { pueblos: [], titulares: [] };
+let usuariosConocidos = [];   // [{id, display_name, username}] para el selector de dueño (admin)
 let vistaActual = 'mapa';
 let mapaIniciado = false;
 let version = '';
@@ -153,6 +154,7 @@ async function entrarEnApp(acc) {
   $('#avatar-btn').textContent = initials(acc.display_name);
   $('#avatar-btn').setAttribute('aria-label', `Cuenta de ${acc.display_name} y ajustes`);
   cargarConfig();
+  if (acc.is_admin) cargarUsuarios().then(renderTodo);
   if (!mapaIniciado) {
     mapa.init({ onSelectFeature: abrirRecinto, onLongPress: abrirPunto, onMapClick: clicEnMapa, setHint: (t) => { $('#map-hint').textContent = t; } });
     pintarBotonCapas();
@@ -225,6 +227,7 @@ store.events.addEventListener('rechazados', (e) => {
 
 function renderTodo() {
   renderEstado();
+  renderLeyenda();
   renderTierras();
   renderNotas();
   refrescarSheet();
@@ -247,16 +250,85 @@ function grupos() {
     g.recintos.sort((a, b) => a.props.recinto - b.props.recinto);
     const first = g.recintos[0];
     g.nombre = g.recintos.find((r) => r.nombre)?.nombre || '';
-    g.titular = first.titular;
     g.pueblo = first.pueblo || puebloDe(first.props);
     g.props = first.props;
     g.keys = new Set(g.recintos.map((r) => r.key));
     g.owner_id = first.owner_id;
     g.owner_name = first.owner_name;
+    g.owner_username = first.owner_username;
     g.mia = store.esMia(first);
     g.editable = store.puedeEditarParcela(first);
   }
   return [...map.values()];
+}
+
+// Nombre para mostrar de un dueño. Si hay dos personas con el mismo nombre (p. ej.
+// padre e hijo), se añade el usuario: «Alberto (@padre)».
+function nombreDueno(ownerId, nombre, usuario) {
+  const yo = store.currentUser();
+  const nombres = new Map();
+  for (const p of store.parcelasActivas()) if (p.owner_id) nombres.set(p.owner_id, p.owner_name);
+  for (const u of usuariosConocidos) nombres.set(u.id, u.display_name);
+  if (yo) nombres.set(yo.id, yo.display_name);
+  const repetido = [...nombres.entries()].some(([id, n]) => id !== ownerId && n === nombre);
+  return repetido && usuario ? `${nombre} (@${usuario})` : (nombre || 'Otro usuario');
+}
+
+function etiquetaDueno(g) {
+  if (!g.owner_id || g.owner_id === store.currentUser()?.id) return 'Tuya';
+  return nombreDueno(g.owner_id, g.owner_name, g.owner_username);
+}
+
+let leyendaAbierta = localStorage.getItem('tierras.leyenda') !== '0';
+
+function renderLeyenda() {
+  const box = $('#leyenda');
+  if (!box) return;
+  const yo = store.currentUser();
+  const duenos = new Map();
+  for (const p of store.parcelasActivas()) {
+    const id = p.owner_id || yo?.id;
+    if (!duenos.has(id)) duenos.set(id, id === yo?.id ? 'Tus tierras' : nombreDueno(id, p.owner_name, p.owner_username));
+  }
+  const capas = mapaIniciado ? mapa.getCapas() : { recintos: true, catastro: false };
+  const items = [...duenos.entries()]
+    .sort((a, b) => (a[0] === yo?.id ? -1 : b[0] === yo?.id ? 1 : a[1].localeCompare(b[1], 'es')))
+    .map(([id, texto]) => [`background:${colorDueno(id)}66;color:${colorDueno(id)}`, texto]);
+  if (capas.recintos) items.push(['color:#ffe100;background:transparent', 'Recintos SIGPAC']);
+  if (capas.catastro) items.push(['color:#d32f2f;background:transparent;border-width:2px', 'Parcelas del Catastro']);
+  items.push(['color:#555;background:transparent;border-style:dashed', 'Seleccionada (borde discontinuo)']);
+  const boton = el('button', { type: 'button', 'aria-expanded': String(leyendaAbierta), text: `Leyenda ${leyendaAbierta ? '▾' : '▸'}` });
+  boton.addEventListener('click', () => {
+    leyendaAbierta = !leyendaAbierta;
+    localStorage.setItem('tierras.leyenda', leyendaAbierta ? '1' : '0');
+    renderLeyenda();
+  });
+  rellenar(box, boton, leyendaAbierta ? el('ul', {}, items.map(([estilo, texto]) => el('li', {},
+    el('span', { class: 'muestra', style: estilo, 'aria-hidden': 'true' }), el('span', { text: texto })))) : null);
+}
+
+// Lista de usuarios para el selector de dueño (solo admin). Se guarda para usarla sin conexión.
+async function cargarUsuarios() {
+  const key = `tierras.usuarios.${store.currentUser()?.id}`;
+  try { usuariosConocidos = JSON.parse(localStorage.getItem(key)) || []; } catch { usuariosConocidos = []; }
+  try {
+    usuariosConocidos = (await api('/api/usuarios/nombres')).usuarios;
+    localStorage.setItem(key, JSON.stringify(usuariosConocidos));
+  } catch { /* sin conexión: la copia guardada */ }
+  return usuariosConocidos;
+}
+
+// Selector «De quién es» para el administrador. Devuelve null para el resto.
+function selectorDueno(actual) {
+  const yo = store.currentUser();
+  if (!yo?.is_admin) return null;
+  const lista = usuariosConocidos.length ? usuariosConocidos : [{ id: yo.id, display_name: yo.display_name, username: yo.username }];
+  const sel = el('select', {}, lista.map((u) => el('option', {
+    value: u.id, text: u.id === yo.id ? `${u.display_name} (tú)` : nombreDueno(u.id, u.display_name, u.username),
+    selected: u.id === (actual ?? yo.id),
+  })));
+  sel.dueno = () => lista.find((u) => u.id === Number(sel.value)) || null;
+  return sel;
 }
 
 function nombreGrupo(g) {
@@ -434,9 +506,9 @@ function renderSheet() {
       el('p', { class: 'muted' }, `${puebloTxt} · ${refLabel(p)} · Recinto ${p.recinto}`),
       el('dl', { class: 'kv' },
         el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(mia.ha) }),
-        el('dt', { text: 'Titular' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorFor(mia.titular || mia.pueblo)}` }), ' ', mia.titular || '—'),
-        store.esMia(mia) ? null : el('dt', { text: 'De' }),
-        store.esMia(mia) ? null : el('dd', { text: `${mia.owner_name || 'otro usuario'} (compartida contigo)` }),
+        el('dt', { text: 'De' }),
+        el('dd', {}, el('span', { class: 'dot', style: `background:${colorDueno(mia.owner_id)}` }), ' ',
+          store.esMia(mia) ? 'Tuya' : `${nombreDueno(mia.owner_id, mia.owner_name, mia.owner_username)}${store.currentUser()?.is_admin ? '' : ' (compartida contigo)'}`),
         el('dt', { text: 'Notas' }), el('dd', { text: String(notas.length) })),
       el('div', { class: 'btn-row' },
         el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: f.id }) }),
@@ -534,41 +606,26 @@ function campo(label, input, ayuda) {
   return el('label', { class: 'field' }, el('span', { text: label }), input, ayuda ? el('small', { text: ayuda }) : null);
 }
 
-function titularesSugeridos() {
-  const set = new Set(config.titulares);
-  for (const p of store.parcelasActivas()) if (p.titular) set.add(p.titular);
-  const u = store.currentUser();
-  if (u) set.add(u.display_name);
-  return [...set];
-}
-
-function inputTitular(valor) {
-  const id = `titulares-${Math.random().toString(36).slice(2)}`;
-  const input = el('input', { list: id, maxlength: 60, autocomplete: 'off' });
-  input.value = valor;
-  const dl = el('datalist', { id }, titularesSugeridos().map((t) => el('option', { value: t })));
-  return [input, dl];
-}
-
 // ---- Marcar como mía ----
 function dialogoMarcar(features) {
   const p = features[0].properties;
   const nombre = el('input', { maxlength: 80, placeholder: 'Por ejemplo: La Hoya, El Monte…' });
-  const ultimo = localStorage.getItem('tierras.ultimoTitular') || store.currentUser()?.display_name || '';
-  const [titular, dl] = inputTitular(ultimo);
+  const ultimoDueno = Number(localStorage.getItem('tierras.ultimoDueno')) || undefined;
+  const dueno = selectorDueno(ultimoDueno);
   const total = features.reduce((s, f) => s + (f.properties.ha || 0), 0);
+  if (dueno && !usuariosConocidos.length) cargarUsuarios();
   const form = el('form', {},
     el('p', {}, `${puebloDe(p)} · ${refLabel(p)} · ${features.length > 1 ? `${features.length} recintos` : `Recinto ${p.recinto}`} · ${fmtHa(total)}`),
     campo('Nombre de la tierra (opcional)', nombre),
-    campo('Titular', titular, 'De quién es. Cada titular sale de un color en el mapa.'), dl,
+    dueno ? campo('De quién es', dueno, 'Como administrador puedes marcarla a nombre de otro usuario. Cada usuario sale de un color en el mapa.') : null,
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
       el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar como mía' })));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    localStorage.setItem('tierras.ultimoTitular', titular.value.trim());
+    if (dueno) localStorage.setItem('tierras.ultimoDueno', dueno.value);
     for (const f of features) {
-      await store.marcarParcela(f, { nombre: nombre.value.trim(), titular: titular.value.trim(), pueblo: puebloDe(f.properties) });
+      await store.marcarParcela(f, { nombre: nombre.value.trim(), pueblo: puebloDe(f.properties), dueno: dueno?.dueno() });
     }
     cerrarDialogo();
     toast(features.length > 1 ? `${features.length} recintos marcados como tuyos.` : 'Tierra marcada como tuya.');
@@ -788,7 +845,7 @@ function dialogoCapas() {
     })));
   const check = (clave, texto, ayuda) => {
     const input = el('input', { type: 'checkbox', checked: capas[clave] });
-    input.addEventListener('change', () => { mapa.setCapas({ [clave]: input.checked }); cerrarSheet(); });
+    input.addEventListener('change', () => { mapa.setCapas({ [clave]: input.checked }); cerrarSheet(); renderLeyenda(); });
     return [el('label', { class: 'check' }, input, el('span', { text: texto })), ayuda ? el('p', { class: 'muted', style: 'margin:-0.3rem 0 0.6rem 2rem', text: ayuda }) : null];
   };
   abrirDialogo('Capas del mapa',
@@ -841,7 +898,7 @@ function renderTierras() {
     cont.append(campo('Buscar', buscar));
   }
   // Si se ven tierras de varias personas (compartidas, o el administrador), filtro por dueño.
-  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : (g.owner_name || 'Otro usuario')])).entries()];
+  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : etiquetaDueno(g)])).entries()];
   if (duenos.length > 1) {
     const sel = el('select', {},
       el('option', { value: '', text: 'Todas' }),
@@ -852,7 +909,7 @@ function renderTierras() {
   }
   const f = filtroTierras.trim().toLowerCase();
   const visibles = gs.filter((g) => (!filtroDueno || String(g.owner_id || 0) === filtroDueno)
-    && (!f || `${nombreGrupo(g)} ${g.pueblo} ${g.titular} ${g.owner_name} ${g.props.poligono} ${g.props.parcela}`.toLowerCase().includes(f)));
+    && (!f || `${nombreGrupo(g)} ${g.pueblo} ${g.owner_name} ${g.props.poligono} ${g.props.parcela}`.toLowerCase().includes(f)));
   const porPueblo = new Map();
   for (const g of visibles) {
     if (!porPueblo.has(g.pueblo)) porPueblo.set(g.pueblo, []);
@@ -868,12 +925,12 @@ function renderTierras() {
       const n = notas.filter((x) => g.keys.has(x.parcela_key)).length;
       const pend = g.recintos.some((r) => r._pend);
       ul.append(el('li', {}, el('button', { class: 'list-item', type: 'button', onclick: () => abrirTierra(g.ref) },
-        el('span', { class: 'dot', style: `background:${colorFor(g.titular || g.pueblo)}` }),
+        el('span', { class: 'dot', style: `background:${colorDueno(g.owner_id)}` }),
         el('span', { class: 'grow' },
           el('span', { class: 'title', text: nombreGrupo(g) }),
           el('span', { class: 'sub' }, [g.nombre ? refLabel(g.props) : null, g.recintos.length > 1 ? `${g.recintos.length} recintos` : null,
-            g.titular || null, n ? `${n} nota${n > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '),
-          g.mia ? null : ' ', g.mia ? null : el('span', { class: 'badge', text: `de ${g.owner_name || 'otro usuario'}` }),
+            n ? `${n} nota${n > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '),
+          g.mia ? null : ' ', g.mia ? null : el('span', { class: 'badge', text: `de ${etiquetaDueno(g)}` }),
           pend ? ' ' : null, pend ? el('span', { class: 'badge pend', text: 'por enviar' }) : null)),
         el('span', { class: 'right', text: fmtHa(g.ha) }),
         el('span', { class: 'chev', 'aria-hidden': 'true', text: '›' }))));
@@ -919,7 +976,7 @@ function dialogoImportar() {
   const error = el('p', { class: 'form-error', role: 'alert' });
   const btn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Leer el fichero' });
   const form = el('form', {},
-    el('p', { text: 'Sube un Excel (.xlsx) o un CSV con tus tierras. Se reconocen columnas como Pueblo, Polígono, Parcela, Recinto, Nombre (o Paraje), Titular o Referencia catastral.' }),
+    el('p', { text: 'Sube un Excel (.xlsx) o un CSV con tus tierras. Se reconocen columnas como Pueblo, Polígono, Parcela, Recinto, Nombre (o Paraje) o Referencia catastral.' }),
     el('p', { class: 'muted', text: 'Si el Excel tiene una hoja por pueblo y no tiene columna de pueblo, se usa el nombre de la hoja. Las filas de «Total» se ignoran. Antes de marcar nada verás una lista para revisar.' }),
     el('button', { class: 'link-btn', type: 'button', text: 'Descargar una plantilla de ejemplo', onclick: async () => {
       try { await descargar('/api/importar/plantilla'); } catch (e) { toast(e instanceof OfflineError ? 'Necesitas conexión.' : e.message, { error: true }); }
@@ -968,7 +1025,8 @@ async function importarRevisar(filas, avisos) {
     progreso.value = resultados.length;
     estado.textContent = `Buscando en SIGPAC… ${resultados.length} de ${filas.length}`;
   }
-  const titularDefecto = el('input', { maxlength: 60, value: store.currentUser()?.display_name || '' });
+  if (store.currentUser()?.is_admin) await cargarUsuarios();
+  const duenoImport = selectorDueno();
   const filasUI = resultados.map((res, i) => {
     const f = filas[i];
     const sel = el('input', { type: 'checkbox', checked: res.estado === 'ok', disabled: res.estado !== 'ok' });
@@ -998,7 +1056,7 @@ async function importarRevisar(filas, avisos) {
     for (const { res, f } of elegidas) {
       await store.guardarRecintos(res.features);
       for (const feat of res.features) {
-        await store.marcarParcela(feat, { nombre: f.nombre, titular: f.titular || titularDefecto.value.trim(), pueblo: res.pueblo });
+        await store.marcarParcela(feat, { nombre: f.nombre, pueblo: res.pueblo, dueno: duenoImport?.dueno() });
         recintos++;
       }
     }
@@ -1009,8 +1067,8 @@ async function importarRevisar(filas, avisos) {
   rellenar($('#dialog-body'),
     el('p', {}, el('strong', { text: `${cuenta('ok')} encontradas` }),
       ` · ${cuenta('ya')} ya marcadas · ${problemas} con problemas`),
-    problemas ? el('p', { class: 'muted', text: 'Las que tienen problemas no se marcan. Si falta un pueblo o hay varias coincidencias, añádelo en «Pueblos y titulares» y vuelve a importar.' }) : null,
-    campo('Titular para las filas que no lo traen', titularDefecto),
+    problemas ? el('p', { class: 'muted', text: 'Las que tienen problemas no se marcan. Si falta un pueblo o hay varias coincidencias, añádelo en «Pueblos» y vuelve a importar.' }) : null,
+    duenoImport ? campo('A nombre de', duenoImport, 'Solo el administrador puede importar tierras para otro usuario.') : null,
     el('div', { class: 'import-lista' }, filasUI.map((x) => x.nodo)),
     el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }), btn));
 }
@@ -1041,7 +1099,7 @@ async function dialogoExportar() {
     return { c, input, nodo: el('label', { class: 'check' }, input, el('span', { text: c.titulo })) };
   });
   const gs = grupos();
-  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : (g.owner_name || 'Otro usuario')])).entries()];
+  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : etiquetaDueno(g)])).entries()];
   const selDueno = duenos.length > 1
     ? el('select', {}, el('option', { value: '', text: 'Todas las que veo' }), duenos.map(([id, n]) => el('option', { value: String(id), text: n }))) : null;
   const error = el('p', { class: 'form-error', role: 'alert' });
@@ -1085,8 +1143,8 @@ function abrirTierra(ref) {
     el('p', { class: 'muted' }, `${g.pueblo} · ${refLabel(g.props)}`),
     el('dl', { class: 'kv' },
       el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(g.ha) }),
-      el('dt', { text: 'Titular' }), el('dd', { text: g.titular || '—' }),
-      el('dt', { text: 'De' }), el('dd', { text: g.mia ? 'Tuya' : `${g.owner_name || 'otro usuario'}${store.currentUser()?.is_admin ? '' : ' (compartida contigo)'}` }),
+      el('dt', { text: 'De' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorDueno(g.owner_id)}` }), ' ',
+        g.mia ? 'Tuya' : `${etiquetaDueno(g)}${store.currentUser()?.is_admin ? '' : ' (compartida contigo)'}`),
       el('dt', { text: 'Recintos' }), el('dd', { text: g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ') })),
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn btn-primary', type: 'button', text: '＋ Añadir nota', onclick: () => editarNota({ parcela_key: g.recintos[0].key }) }),
@@ -1101,7 +1159,7 @@ function abrirTierra(ref) {
     el('h3', { text: `Notas (${notas.length})`, style: 'margin-top:1.25rem' }),
     notas.length ? el('div', {}, notas.map(tarjetaNota)) : el('p', { class: 'muted', text: 'Sin notas todavía.' }),
     g.editable ? el('div', { class: 'btn-row' },
-      el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre o titular', onclick: () => editarTierra(g) }),
+      el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre', onclick: () => editarTierra(g) }),
       store.currentUser()?.is_admin ? el('button', { class: 'btn', type: 'button', text: 'Cambiar dueño', onclick: () => cambiarDueno(g) }) : null,
       el('button', { class: 'btn btn-danger', type: 'button', text: g.mia ? 'Ya no es mía' : 'Quitar tierra', onclick: () => quitarTierra(g) }))
       : el('p', { class: 'muted', style: 'margin-top:1rem', text: 'Es una tierra compartida contigo: puedes verla y escribir notas, pero solo su dueño puede cambiarla.' }));
@@ -1113,7 +1171,8 @@ async function cambiarDueno(g) {
     toast(e instanceof OfflineError ? 'Necesitas conexión para esto.' : e.message, { error: true });
     return;
   }
-  const sel = el('select', {}, usuarios.map((u) => el('option', { value: u.id, text: u.display_name, selected: u.id === g.owner_id })));
+  usuariosConocidos = usuarios;
+  const sel = el('select', {}, usuarios.map((u) => el('option', { value: u.id, text: nombreDueno(u.id, u.display_name, u.username), selected: u.id === g.owner_id })));
   const error = el('p', { class: 'form-error', role: 'alert' });
   const form = el('form', {},
     el('p', { text: `«${nombreGrupo(g)}» pasará a ser del usuario que elijas. Él la verá como suya y podrá cambiarla.` }),
@@ -1137,7 +1196,7 @@ function dialogoImprimir(g, volver = () => abrirTierra(g.ref)) {
   dialogoImprimirRecintos({
     titulo: nombreGrupo(g),
     pueblo: g.pueblo,
-    titular: g.titular || '—',
+    titular: g.mia ? (store.currentUser()?.display_name || '—') : etiquetaDueno(g),
     recintos: g.recintos.map((r) => ({ props: r.props, geom: r.geom, ha: r.ha })),
     notaKeys: g.keys,
     volver,
@@ -1169,7 +1228,7 @@ function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = 
       subtitulo: `${pueblo} · ${refLabel(p)}`,
       datos: [
         ['Superficie', fmtHa(lista.reduce((t, r) => t + (r.ha || 0), 0))],
-        ['Titular', titular],
+        ['Dueño', titular],
         ['Referencia SIGPAC', `${p.provincia}:${p.municipio}:${p.agregado}:${p.zona}:${p.poligono}:${p.parcela}`],
         ['Recintos', lista.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ')],
         ['Punto de acceso', geo.textoCoordenadas(acceso.lat, acceso.lng).decimal],
@@ -1190,15 +1249,14 @@ function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = 
 
 function editarTierra(g) {
   const nombre = el('input', { maxlength: 80, value: g.nombre });
-  const [titular, dl] = inputTitular(g.titular);
   const form = el('form', {},
-    campo('Nombre de la tierra', nombre), campo('Titular', titular), dl,
+    campo('Nombre de la tierra', nombre),
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => abrirTierra(g.ref) }),
       el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    for (const r of g.recintos) await store.editarParcela(r.key, { nombre: nombre.value.trim(), titular: titular.value.trim() });
+    for (const r of g.recintos) await store.editarParcela(r.key, { nombre: nombre.value.trim() });
     toast('Guardado.');
     abrirTierra(g.ref);
   });
@@ -1353,7 +1411,7 @@ function menuCuenta() {
       item('Compartir mis tierras', dialogoCompartir),
       item('Cambiar mi nombre o contraseña', dialogoPerfil),
       u?.is_admin ? item('Usuarios', dialogoUsuarios) : null,
-      u?.is_admin ? item('Pueblos y titulares', () => dialogoPueblos()) : null,
+      u?.is_admin ? item('Pueblos', () => dialogoPueblos()) : null,
       item('Acerca de', dialogoAcercaDe)),
     el('ul', { class: 'menu' },
       item(`Cerrar sesión de ${actual?.display_name || ''}`, cerrarSesion, 'btn btn-danger')));
@@ -1508,7 +1566,7 @@ async function dialogoCompartir() {
   const otros = usuarios.usuarios.filter((u) => u.id !== yo);
   const checks = otros.map((u) => {
     const input = el('input', { type: 'checkbox', checked: estado.con.includes(u.id), value: u.id });
-    return { u, input, label: el('label', { class: 'check' }, input, el('span', { text: u.display_name })) };
+    return { u, input, label: el('label', { class: 'check' }, input, el('span', { text: `${u.display_name} (@${u.username})` })) };
   });
   const error = el('p', { class: 'form-error', role: 'alert' });
   const form = el('form', {},
@@ -1642,13 +1700,11 @@ function editarUsuario(u) {
   abrirDialogo(nuevo ? 'Nuevo usuario' : u.display_name, form);
 }
 
-// ---- Pueblos y titulares (admin) ----
+// ---- Pueblos (admin) ----
 function dialogoPueblos(nueva = null) {
   const filas = pueblosOrdenados().map((p) => ({ ...p }));
   if (nueva && nueva.municipio !== undefined) filas.push(nueva);
   const cont = el('div');
-  const titulares = el('textarea', { rows: 3, placeholder: 'Un nombre por línea' });
-  titulares.value = config.titulares.join('\n');
   const error = el('p', { class: 'form-error', role: 'alert' });
 
   const pintar = () => {
@@ -1670,8 +1726,6 @@ function dialogoPueblos(nueva = null) {
     el('p', { class: 'muted', text: 'Códigos SIGPAC del buscador. Al tocar un recinto en el mapa verás su municipio, agregado y zona: así puedes añadir pueblos agregados (como Quintanarraya o Peñalba de Castro dentro de Huerta de Rey).' }),
     cont,
     el('button', { class: 'btn btn-block', type: 'button', text: '＋ Añadir pueblo', onclick: () => { filas.push({ nombre: '', provincia: 9, municipio: '', agregado: '', zona: '' }); pintar(); } }),
-    el('h3', { text: 'Titulares', style: 'margin-top:1.25rem' }),
-    campo('Nombres sugeridos en «Titular»', titulares),
     error,
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }),
@@ -1679,14 +1733,14 @@ function dialogoPueblos(nueva = null) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      config = await api('/api/config', { method: 'PUT', body: { pueblos: filas, titulares: titulares.value.split('\n') } });
+      config = await api('/api/config', { method: 'PUT', body: { pueblos: filas } });
       localStorage.setItem(`tierras.config.${accounts.active()?.id}`, JSON.stringify(config));
       toast('Guardado.');
       cerrarDialogo();
       renderTodo();
     } catch (err) { error.textContent = err instanceof OfflineError ? 'Necesitas conexión para esto.' : err.message; }
   });
-  abrirDialogo('Pueblos y titulares', form);
+  abrirDialogo('Pueblos', form);
 }
 
 // ---- Acerca de ----

@@ -11,6 +11,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 - **Imprimir o guardar en PDF** el plano de una tierra con sus datos y notas.
 - **Importar** tierras desde Excel o CSV (columnas Pueblo, Polígono, Parcela, Recinto, Nombre, Titular o Referencia catastral; si no hay columna de pueblo se usa el nombre de la hoja), con revisión antes de marcar. **Exportar** a Excel, CSV, KML (Google Earth) o GeoJSON (QGIS) eligiendo los datos: superficie, perímetro, coordenadas, UTM, referencia SIGPAC, pendiente, altitud, notas…
 - **Notas** del campo por tierra y fecha. Se pueden escribir **sin cobertura** y se envían solas al volver la conexión.
+- **Cada tierra es de una cuenta de usuario** y sale en el mapa del color de esa cuenta, con **leyenda** (si dos usuarios se llaman igual, se distinguen por su usuario). Lo que marca cada uno es suyo; solo el administrador puede marcar, importar o pasar tierras a nombre de otro.
 - **Cada usuario ve sus tierras y notas.** Cada uno puede **compartir** las suyas con otros usuarios (las ven y escriben notas, pero no las cambian). El administrador lo ve todo y puede cambiar el dueño de una tierra.
 - **Varias cuentas** abiertas en el mismo móvil; se cambia de una a otra tocando el avatar, sin contraseña.
 - **Accesibilidad**: tamaño de letra (por defecto el del sistema; en iPhone sigue el *Tamaño del texto* de Ajustes), tema claro u oscuro, contraste alto, botones grandes, letra en negrita y sin animaciones.
@@ -58,7 +59,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 Abre `https://tierras.tudominio.es`. La app pide crear el **usuario administrador**. Luego, en el menú de la cuenta (avatar):
 
 - **Usuarios** → crea las cuentas (por ejemplo, `padre`).
-- **Pueblos y titulares** → vienen Brazacorta (09-055) y Huerta de Rey (09-174). Hinojar del Rey, Peñalba de Castro y Quintanarraya pertenecen a Huerta de Rey. Si en SIGPAC tienen polígonos propios como *agregado*, toca un recinto suyo en el mapa: la ficha muestra «Mun. 174 · Agr. X». Añádelo como pueblo con ese agregado. Mientras tanto, el buscador de Huerta de Rey muestra todas las coincidencias y deja elegir.
+- **Pueblos** → vienen Brazacorta (09-055) y Huerta de Rey (09-174). Hinojar del Rey, Peñalba de Castro y Quintanarraya pertenecen a Huerta de Rey. Si en SIGPAC tienen polígonos propios como *agregado*, toca un recinto suyo en el mapa: la ficha muestra «Mun. 174 · Agr. X». Añádelo como pueblo con ese agregado. Mientras tanto, el buscador de Huerta de Rey muestra todas las coincidencias y deja elegir.
 
 ### 5. Integración con el homelab (como siempre)
 

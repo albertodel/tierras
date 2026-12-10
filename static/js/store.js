@@ -98,14 +98,19 @@ export function parcelasActivas() {
   return [...state.parcelas.values()].filter((p) => !p.deleted);
 }
 
-export async function marcarParcela(feature, { nombre = '', titular = '', pueblo = '' }) {
+// `dueno` ({id, display_name, username}) solo lo usa el administrador; el servidor
+// lo ignora para el resto (lo que marca cada uno es suyo).
+export async function marcarParcela(feature, { nombre = '', pueblo = '', dueno = null }) {
   const prev = state.parcelas.get(feature.id);
+  const vivo = prev && !prev.deleted;
+  const d = dueno && user.is_admin ? dueno
+    : vivo ? { id: prev.owner_id, display_name: prev.owner_name, username: prev.owner_username }
+      : { id: user.id, display_name: user.display_name, username: user.username };
   const item = {
-    key: feature.id, nombre, titular, pueblo, props: feature.properties, geom: feature.geometry,
+    key: feature.id, nombre, titular: '', pueblo, props: feature.properties, geom: feature.geometry,
     ha: feature.properties.ha || 0, deleted: false, updated_at: Date.now(),
     rev: prev?.rev || 0,
-    owner_id: prev && !prev.deleted ? prev.owner_id : user.id,
-    owner_name: prev && !prev.deleted ? prev.owner_name : user.display_name,
+    owner_id: d.id, owner_name: d.display_name, owner_username: d.username,
   };
   await encolar('parcela', item);
   return item;

@@ -179,7 +179,7 @@ def buscar_fila(fila, pueblos, marcadas):
         lista = ", ".join(f"agregado {a} zona {z}" for a, z in sorted(grupos))
         return {**base, "estado": "varias", "features": [],
                 "mensaje": f"Hay varias parcelas con ese número en {pueblo['nombre']} ({lista}). "
-                           "Añade el agregado al pueblo en «Pueblos y titulares»."}
+                           "Añade el agregado al pueblo en «Pueblos»."}
     duenos = {marcadas.get(f["id"]) for f in feats} - {None}
     estado = "ok"
     if duenos:
@@ -295,8 +295,7 @@ CAMPOS = [  # (clave, título, por defecto)
     ("parcela", "Parcela", True),
     ("recintos", "Recinto(s)", True),
     ("nombre", "Nombre", True),
-    ("titular", "Titular", True),
-    ("dueno", "Usuario dueño", False),
+    ("dueno", "Dueño", True),
     ("superficie_ha", "Superficie (ha)", True),
     ("perimetro_m", "Perímetro (m)", True),
     ("ref_sigpac", "Referencia SIGPAC", False),
@@ -348,7 +347,6 @@ def filas_exportacion(parcelas, notas, agrupar="tierra"):
             "poligono": pr["poligono"], "parcela": pr["parcela"],
             "recintos": ", ".join(str(r["props"]["recinto"]) for r in recs),
             "nombre": next((r["nombre"] for r in recs if r.get("nombre")), ""),
-            "titular": recs[0].get("titular") or "",
             "dueno": recs[0].get("owner_name") or "",
             "superficie_ha": ha,
             "perimetro_m": perimetro_m(geoms),

@@ -68,12 +68,11 @@ export function initials(name) {
   return ((parts[0]?.[0] || '?') + (parts[1]?.[0] || '')).toUpperCase();
 }
 
-// Colores para titulares (contrastan bien sobre la foto aérea).
-const PALETTE = ['#ff6d00', '#00b0ff', '#ff1744', '#d500f9', '#00e676', '#ffea00', '#f50057', '#76ff03'];
-export function colorFor(name) {
-  let h = 0;
-  for (const ch of name || '') h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[h % PALETTE.length];
+// Un color por cuenta de usuario (contrastan sobre la foto aérea y no usan el
+// amarillo, que es el de los recintos SIGPAC).
+const PALETTE = ['#ff6d00', '#00b0ff', '#ff1744', '#d500f9', '#00e676', '#f50057', '#76ff03', '#2962ff'];
+export function colorDueno(ownerId) {
+  return PALETTE[((Number(ownerId) || 1) - 1) % PALETTE.length];
 }
 
 export function toast(message, { error = false, action = null, timeout = 3500 } = {}) {

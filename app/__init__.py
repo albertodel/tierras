@@ -12,7 +12,7 @@ import unicodedata
 
 from . import auth, avisos, catastro, db, importexport, sigpac, tiles
 
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -451,7 +451,8 @@ def create_app():
         return {"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
                 "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
                 "deleted": bool(r["deleted"]), "updated_at": r["updated_at"], "rev": r["rev"],
-                "owner_id": r["owner_id"], "owner_name": r["owner_name"] or ""}
+                "owner_id": r["owner_id"], "owner_name": r["owner_name"] or "",
+                "owner_username": r["owner_username"] or ""}
 
     def nota_out(r):
         return {"id": r["id"], "parcela_key": r["parcela_key"], "fecha": r["fecha"], "texto": r["texto"],
@@ -469,6 +470,17 @@ def create_app():
         updated = min(int(item.get("updated_at") or now), now + 300_000)
         existing = conn.execute("SELECT updated_at, owner_id, deleted FROM parcelas WHERE key = ?", (key,)).fetchone()
         owner = g.user["id"]
+        # Solo el administrador puede poner una tierra a nombre de otro usuario.
+        pedido = item.get("owner_id")
+        if g.user["is_admin"] and pedido not in (None, ""):
+            try:
+                pedido = int(pedido)
+            except (TypeError, ValueError):
+                pedido = None
+            if pedido and not conn.execute("SELECT 1 FROM users WHERE id = ?", (pedido,)).fetchone():
+                pedido = None
+        else:
+            pedido = None
         if existing:
             ajena = existing["owner_id"] not in (None, g.user["id"])
             if ajena and not existing["deleted"] and not g.user["is_admin"]:
@@ -477,6 +489,10 @@ def create_app():
                 owner = existing["owner_id"] or owner   # al editar se conserva el dueño
             if existing["updated_at"] > updated and not (existing["deleted"] and ajena):
                 return None  # la versión del servidor es más reciente; el cliente la recibirá
+        if pedido:
+            owner = pedido
+        if existing and existing["owner_id"] not in (None, owner):
+            db.subir_vis(conn)      # cambia de dueño: todos recargan lo que ven
         clean_props = {f: int(props.get(f) or 0) for f in sigpac.REF_FIELDS}
         for extra in ("pendiente_media", "altitud", "uso_sigpac"):
             if props.get(extra) is not None:
@@ -564,8 +580,9 @@ def create_app():
         fp, ap = filtro_parcelas(vis)
         fn, an = filtro_notas(vis)
         parcelas = conn.execute(
-            "SELECT p.*, u.display_name AS owner_name FROM parcelas p LEFT JOIN users u ON u.id = p.owner_id"
-            f" WHERE p.rev > ? AND p.rev <= ? AND {fp}{borradas.format(a='p')} ORDER BY p.rev",
+            "SELECT p.*, u.display_name AS owner_name, u.username AS owner_username FROM parcelas p"
+            f" LEFT JOIN users u ON u.id = p.owner_id WHERE p.rev > ? AND p.rev <= ? AND {fp}{borradas.format(a='p')}"
+            " ORDER BY p.rev",
             [desde, upto] + ap).fetchall()
         notas = conn.execute(
             f"SELECT n.* FROM notas n WHERE n.rev > ? AND n.rev <= ? AND {fn}{borradas.format(a='n')} ORDER BY n.rev",
@@ -619,8 +636,8 @@ def create_app():
         vis = visibles(g.user)
         conn = db.connect()
         fp, ap = filtro_parcelas(vis)
-        sql = ("SELECT p.*, u.display_name AS owner_name FROM parcelas p LEFT JOIN users u ON u.id = p.owner_id"
-               f" WHERE p.deleted = 0 AND {fp}")
+        sql = ("SELECT p.*, u.display_name AS owner_name, u.username AS owner_username FROM parcelas p"
+               f" LEFT JOIN users u ON u.id = p.owner_id WHERE p.deleted = 0 AND {fp}")
         args = list(ap)
         dueno = request.args.get("dueno")
         if dueno and dueno.isdigit():
@@ -628,7 +645,8 @@ def create_app():
             args.append(int(dueno))
         parcelas = [{"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
                      "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
-                     "owner_name": r["owner_name"]} for r in conn.execute(sql, args)]
+                     "owner_name": f"{r['owner_name']} (@{r['owner_username']})" if r["owner_username"] else ""}
+                    for r in conn.execute(sql, args)]
         fn, an = filtro_notas(vis)
         notas = [dict(r) for r in conn.execute(
             f"SELECT n.parcela_key, n.fecha, n.texto FROM notas n WHERE n.deleted = 0 AND {fn}", an)]
@@ -655,8 +673,8 @@ def create_app():
     @app.get("/api/usuarios/nombres")
     @auth.login_required
     def nombres_usuarios():
-        rows = db.connect().execute("SELECT id, display_name FROM users WHERE active = 1 ORDER BY display_name")
-        return jsonify(usuarios=[{"id": r["id"], "display_name": r["display_name"]} for r in rows])
+        rows = db.connect().execute("SELECT id, display_name, username FROM users WHERE active = 1 ORDER BY display_name")
+        return jsonify(usuarios=[{"id": r["id"], "display_name": r["display_name"], "username": r["username"]} for r in rows])
 
     @app.get("/api/compartir")
     @auth.login_required

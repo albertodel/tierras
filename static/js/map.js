@@ -2,7 +2,7 @@
 /* global L */
 import { api, OfflineError } from './api.js';
 import * as store from './store.js';
-import { colorFor, debounce, el, refLabel } from './util.js';
+import { colorDueno, debounce, el, refLabel } from './util.js';
 import { conjuntos, medidasTierra } from './geo.js';
 
 const MIN_ZOOM_RECINTOS = 15;
@@ -202,7 +202,7 @@ function pintarMias() {
   misLayer.clearLayers();
   etiquetas.length = 0;
   for (const p of store.parcelasActivas()) {
-    const color = colorFor(p.titular || p.pueblo);
+    const color = colorDueno(p.owner_id);
     const feature = { type: 'Feature', id: p.key, properties: p.props, geometry: p.geom };
     const layer = L.geoJSON(feature, {
       style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
