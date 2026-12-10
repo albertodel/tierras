@@ -9,6 +9,7 @@ Tus tierras en el mapa y las notas del campo, en tu propia Raspberry Pi.
 - **Capas**: foto aérea o mapa, recintos SIGPAC y **parcelas del Catastro** (WMS de la D. G. del Catastro, a través de la Pi). Con solo el Catastro visible, al tocar una parcela se ven su referencia catastral, superficie y cultivos (servicios OVC + WFS INSPIRE), con enlace a la Sede e impresión.
 - Tocar fuera de un recinto cierra la ficha y quita la selección.
 - **Imprimir o guardar en PDF** el plano de una tierra con sus datos y notas.
+- **Importar** tierras desde Excel o CSV (columnas Pueblo, Polígono, Parcela, Recinto, Nombre, Titular o Referencia catastral; si no hay columna de pueblo se usa el nombre de la hoja), con revisión antes de marcar. **Exportar** a Excel, CSV, KML (Google Earth) o GeoJSON (QGIS) eligiendo los datos: superficie, perímetro, coordenadas, UTM, referencia SIGPAC, pendiente, altitud, notas…
 - **Notas** del campo por tierra y fecha. Se pueden escribir **sin cobertura** y se envían solas al volver la conexión.
 - **Cada usuario ve sus tierras y notas.** Cada uno puede **compartir** las suyas con otros usuarios (las ven y escriben notas, pero no las cambian). El administrador lo ve todo y puede cambiar el dueño de una tierra.
 - **Varias cuentas** abiertas en el mismo móvil; se cambia de una a otra tocando el avatar, sin contraseña.

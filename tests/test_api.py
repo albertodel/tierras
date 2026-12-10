@@ -435,3 +435,111 @@ def test_sesiones(client):
     uid = client.get("/api/me", headers=auth(tp)).json["user"]["id"]
     assert client.post(f"/api/usuarios/{uid}/cerrar-sesiones", headers=auth(t1)).json["cerradas"] == 1
     assert client.get("/api/me", headers=auth(tp)).status_code == 401
+
+
+def _excel_como_el_de_alberto():
+    """Una hoja por pueblo, sin columna Pueblo, con fila de totales y otra hoja con refcat."""
+    import io
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Huerta del Rey"          # con «del»: la app tiene «Huerta de Rey»
+    ws.append(["Parcelas catastrales"])
+    ws.append(["Polígono", "Parcela", "Paraje", "Superficie"])
+    ws.append([5, 12, "La Hoya", 1.83])
+    ws.append([6, "1", "El Pico", 0.92])
+    ws.append([99, 99, "No existe", 1])
+    ws.append(["TOTAL", None, None, 3.75])
+    ws2 = wb.create_sheet("Brazacorta")
+    ws2.append(["Referencia catastral", "Titular"])
+    ws2.append(["09055A00100007", "Papá"])
+    ws3 = wb.create_sheet("Quintanilla")   # pueblo que no está en la lista
+    ws3.append(["Polígono", "Parcela"])
+    ws3.append([1, 1])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_importar_excel(client):
+    import io
+    token = setup_admin(client)
+    r = client.post("/api/importar/leer", headers=auth(token),
+                    data={"fichero": (io.BytesIO(_excel_como_el_de_alberto()), "parcelas.xlsx")},
+                    content_type="multipart/form-data")
+    assert r.status_code == 200, r.json
+    filas = r.json["filas"]
+    assert [(f["pueblo"], f["poligono"], f["parcela"], f["nombre"]) for f in filas] == [
+        ("Huerta del Rey", 5, 12, "La Hoya"), ("Huerta del Rey", 6, 1, "El Pico"), ("Huerta del Rey", 99, 99, "No existe"),
+        ("Brazacorta", 1, 7, ""), ("Quintanilla", 1, 1, "")]
+    assert filas[3]["titular"] == "Papá"
+    res = client.post("/api/importar/buscar", headers=auth(token), json={"filas": filas}).json["resultados"]
+    assert [x["estado"] for x in res] == ["ok", "ok", "no_encontrada", "ok", "sin_pueblo"]
+    assert len(res[0]["features"]) == 2 and res[0]["pueblo"] == "Huerta de Rey"
+    # tras marcar La Hoya, al volver a importar sale como «ya»
+    f = res[0]["features"][0]
+    parcela = {"key": f["id"], "nombre": "La Hoya", "titular": "", "pueblo": "Huerta de Rey",
+               "props": f["properties"], "geom": f["geometry"], "updated_at": 1000}
+    client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [parcela]})
+    res = client.post("/api/importar/buscar", headers=auth(token), json={"filas": filas[:1]}).json["resultados"]
+    assert res[0]["estado"] == "ya"
+
+
+def test_importar_csv_y_errores(client):
+    import io
+    token = setup_admin(client)
+    csv_bytes = "Municipio;Pol.;Parc.;Recinto\nBRAZACORTA;1;7;1\n;;;\nBrazacorta;x;7;\n".encode("cp1252")
+    r = client.post("/api/importar/leer", headers=auth(token),
+                    data={"fichero": (io.BytesIO(csv_bytes), "tierras.csv")}, content_type="multipart/form-data")
+    filas = r.json["filas"]
+    assert filas[0]["pueblo"] == "BRAZACORTA" and filas[0]["recinto"] == 1
+    assert "error" in filas[1]
+    res = client.post("/api/importar/buscar", headers=auth(token), json={"filas": filas}).json["resultados"]
+    assert [x["estado"] for x in res] == ["ok", "error"]
+    r = client.post("/api/importar/leer", headers=auth(token),
+                    data={"fichero": (io.BytesIO(b"hola"), "cosa.pdf")}, content_type="multipart/form-data")
+    assert r.status_code == 400
+
+
+def test_exportar(client):
+    import io
+    from openpyxl import load_workbook
+    token = setup_admin(client)
+    feats = [FAKE[0], FAKE[3]]
+    parcelas = [{"key": "-".join(str(f["properties"][k]) for k in ("provincia", "municipio", "agregado", "zona", "poligono", "parcela", "recinto")),
+                 "nombre": n, "titular": "Alberto", "pueblo": "Huerta de Rey", "props": dict(f["properties"]),
+                 "geom": f["geometry"], "updated_at": 1000} for f, n in zip(feats, ["La Hoya", "El Pico"])]
+    client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": parcelas,
+                "notas": [{"id": str(uuid.uuid4()), "parcela_key": parcelas[0]["key"], "fecha": "2026-12-01",
+                           "texto": "Sembrado", "created_at": 1, "updated_at": 1}]})
+    r = client.get("/api/exportar?formato=xlsx&campos=pueblo,poligono,parcela,nombre,superficie_ha,perimetro_m,utm_x,notas,ultima_nota",
+                   headers=auth(token))
+    assert r.status_code == 200 and r.headers["Content-Disposition"].startswith("attachment")
+    ws = load_workbook(io.BytesIO(r.data)).active
+    rows = list(ws.iter_rows(values_only=True))
+    assert rows[0] == ("Pueblo", "Polígono", "Parcela", "Nombre", "Superficie (ha)", "Perímetro (m)",
+                       "UTM X (ETRS89 30N)", "Nº de notas", "Última nota")
+    assert rows[1][3] == "La Hoya" and 386 < rows[1][5] < 389 and 458000 < rows[1][6] < 459000
+    assert rows[1][7] == 1 and rows[1][8] == "2026-12-01: Sembrado"
+    assert rows[3][0] == "TOTAL" and rows[3][4].startswith("=SUM(")
+    r = client.get("/api/exportar?formato=csv&campos=nombre,superficie_ha", headers=auth(token))
+    texto = r.data.decode("utf-8-sig")
+    assert texto.splitlines()[0] == "Nombre;Superficie (ha)" and ",9" in texto.splitlines()[1]
+    r = client.get("/api/exportar?formato=kml", headers=auth(token))
+    assert b"<Placemark><name>La Hoya</name>" in r.data and b"-3.5000000,41.8000000,0" in r.data
+    r = client.get("/api/exportar?formato=geojson&campos=nombre", headers=auth(token))
+    gj = json.loads(r.data)
+    assert len(gj["features"]) == 2 and gj["features"][0]["properties"] == {"Nombre": "La Hoya"}
+    assert client.get("/api/exportar?formato=exe", headers=auth(token)).status_code == 400
+    # otro usuario sin compartir no exporta nada de Alberto
+    client.post("/api/usuarios", headers=auth(token), json={"username": "padre", "display_name": "Papá", "password": "campo2026"})
+    tp = client.post("/api/login", json={"username": "padre", "password": "campo2026"}).json["token"]
+    gj = json.loads(client.get("/api/exportar?formato=geojson", headers=auth(tp)).data)
+    assert gj["features"] == []
+
+
+def test_perimetro_conjunto_python():
+    from app import importexport
+    a = FAKE[0]["geometry"]; b = FAKE[3]["geometry"]
+    assert abs(importexport.perimetro_m([a]) - 387.1) < 1
+    assert abs(importexport.perimetro_m([a, b]) - 553) < 1.5

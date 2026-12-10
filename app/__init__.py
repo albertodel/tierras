@@ -1,4 +1,5 @@
 """Mis Tierras — servidor Flask."""
+import io
 import json
 import logging
 import os
@@ -9,9 +10,9 @@ from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 import unicodedata
 
-from . import auth, avisos, catastro, db, sigpac, tiles
+from . import auth, avisos, catastro, db, importexport, sigpac, tiles
 
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -573,6 +574,82 @@ def create_app():
                        parcelas=[parcela_out(r) for r in parcelas], notas=[nota_out(r) for r in notas],
                        rejected={"parcelas": [r["key"] for r in rech_p], "notas": [r["id"] for r in rech_n]},
                        motivos=rech_p + rech_n)
+
+    # --- Importar y exportar ---------------------------------------------------------
+    @app.get("/api/importar/plantilla")
+    @auth.login_required
+    def plantilla():
+        return send_file(io.BytesIO(importexport.plantilla_xlsx()), as_attachment=True,
+                         download_name="plantilla-mis-tierras.xlsx",
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    @app.post("/api/importar/leer")
+    @auth.login_required
+    def importar_leer():
+        f = request.files.get("fichero")
+        if not f or not f.filename:
+            return err("fichero", "Elige un fichero Excel (.xlsx) o CSV.")
+        try:
+            filas, avisos_ = importexport.leer_fichero(f.filename, f.read())
+        except ValueError as e:
+            return err("fichero", str(e))
+        if not filas:
+            return err("vacio", " ".join(avisos_) or "No se ha encontrado ninguna tierra en el fichero.")
+        return jsonify(filas=filas, avisos=avisos_)
+
+    @app.post("/api/importar/buscar")
+    @auth.login_required
+    def importar_buscar():
+        data = request.get_json(silent=True) or {}
+        filas = (data.get("filas") or [])[:15]
+        conn = db.connect()
+        marcadas = {r["key"]: ("yo" if r["owner_id"] == g.user["id"] else "otro") for r in conn.execute(
+            "SELECT key, owner_id FROM parcelas WHERE deleted = 0")}
+        pueblos = db.get_config("pueblos")
+        return jsonify(resultados=[importexport.buscar_fila(f, pueblos, marcadas) for f in filas])
+
+    @app.get("/api/exportar")
+    @auth.login_required
+    def exportar():
+        formato = request.args.get("formato", "xlsx")
+        agrupar = "recinto" if request.args.get("agrupar") == "recinto" else "tierra"
+        validos = [c for c, _, _ in importexport.CAMPOS]
+        campos = [c for c in request.args.get("campos", "").split(",") if c in validos] or \
+            [c for c, _, d in importexport.CAMPOS if d]
+        vis = visibles(g.user)
+        conn = db.connect()
+        fp, ap = filtro_parcelas(vis)
+        sql = ("SELECT p.*, u.display_name AS owner_name FROM parcelas p LEFT JOIN users u ON u.id = p.owner_id"
+               f" WHERE p.deleted = 0 AND {fp}")
+        args = list(ap)
+        dueno = request.args.get("dueno")
+        if dueno and dueno.isdigit():
+            sql += " AND p.owner_id = ?"
+            args.append(int(dueno))
+        parcelas = [{"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
+                     "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
+                     "owner_name": r["owner_name"]} for r in conn.execute(sql, args)]
+        fn, an = filtro_notas(vis)
+        notas = [dict(r) for r in conn.execute(
+            f"SELECT n.parcela_key, n.fecha, n.texto FROM notas n WHERE n.deleted = 0 AND {fn}", an)]
+        filas = importexport.filas_exportacion(parcelas, notas, agrupar)
+        fecha = __import__("datetime").date.today().isoformat()
+        tipos = {
+            "xlsx": (importexport.a_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+            "csv": (importexport.a_csv, "text/csv; charset=utf-8", "csv"),
+            "kml": (importexport.a_kml, "application/vnd.google-earth.kml+xml", "kml"),
+            "geojson": (importexport.a_geojson, "application/geo+json", "geojson"),
+        }
+        if formato not in tipos:
+            return err("formato", "Formato no válido.")
+        fn_, mime, ext = tipos[formato]
+        return send_file(io.BytesIO(fn_(filas, campos)), as_attachment=True,
+                         download_name=f"mis-tierras-{fecha}.{ext}", mimetype=mime)
+
+    @app.get("/api/exportar/campos")
+    @auth.login_required
+    def campos_exportar():
+        return jsonify(campos=[{"clave": c, "titulo": t, "defecto": d} for c, t, d in importexport.CAMPOS])
 
     # --- Compartir y dueños -------------------------------------------------------------
     @app.get("/api/usuarios/nombres")

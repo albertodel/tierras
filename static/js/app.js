@@ -816,10 +816,15 @@ function renderTierras() {
     cont.append(el('div', { class: 'empty' },
       icon(['M3 20h18', 'M5 20V9l7-5 7 5v11']),
       el('h2', { text: 'Todavía no hay tierras marcadas' }),
-      el('p', { text: 'Ve al Mapa, busca la tierra (o acércate y tócala) y pulsa «Es mía».' }),
-      el('button', { class: 'btn btn-primary', type: 'button', text: 'Ir al mapa', onclick: () => mostrarVista('mapa') })));
+      el('p', { text: 'Ve al Mapa, busca la tierra (o acércate y tócala) y pulsa «Es mía». También puedes importarlas desde un Excel.' }),
+      el('div', { class: 'btn-row', style: 'justify-content:center' },
+        el('button', { class: 'btn btn-primary', type: 'button', text: 'Ir al mapa', onclick: () => mostrarVista('mapa') }),
+        el('button', { class: 'btn', type: 'button', text: 'Importar desde Excel', onclick: dialogoImportar }))));
     return;
   }
+  cont.append(el('div', { class: 'btn-row', style: 'margin:0 0 0.75rem' },
+    el('button', { class: 'btn', type: 'button', text: '⭱ Importar', onclick: dialogoImportar }),
+    el('button', { class: 'btn', type: 'button', text: '⭳ Exportar', onclick: dialogoExportar })));
   cont.append(el('div', { class: 'card summary' },
     el('div', {}, el('div', { class: 'big', text: fmtHa(totalHa) }), el('div', { class: 'muted', text: 'en total' })),
     el('div', {}, el('div', { class: 'big', text: String(gs.length) }), el('div', { class: 'muted', text: gs.length === 1 ? 'tierra' : 'tierras' }))));
@@ -875,6 +880,200 @@ function renderTierras() {
     }
     cont.append(ul);
   }
+}
+
+// ============================================================================
+// Importar y exportar
+// ============================================================================
+
+// Descarga un fichero de la API (con el token) y lo guarda con su nombre.
+async function descargar(url) {
+  const acc = accounts.active();
+  let resp;
+  try {
+    resp = await fetch(url, { headers: { Authorization: `Bearer ${acc.token}` }, cache: 'no-store' });
+  } catch {
+    throw new OfflineError();
+  }
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new ApiError(resp.status, data);
+  }
+  const blob = await resp.blob();
+  const nombre = /filename="?([^";]+)"?/.exec(resp.headers.get('Content-Disposition') || '')?.[1] || 'mis-tierras';
+  const a = el('a', { href: URL.createObjectURL(blob), download: nombre });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  return nombre;
+}
+
+const ESTADOS_IMPORT = {
+  ok: ['Se marcará', ''], ya: ['Ya la tienes', 'badge'], ajena: ['De otro usuario', 'badge pend'],
+  no_encontrada: ['No encontrada', 'badge pend'], sin_pueblo: ['Pueblo desconocido', 'badge pend'],
+  varias: ['Varias coincidencias', 'badge pend'], error: ['Error', 'badge pend'],
+};
+
+function dialogoImportar() {
+  const fichero = el('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.txt' });
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const btn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Leer el fichero' });
+  const form = el('form', {},
+    el('p', { text: 'Sube un Excel (.xlsx) o un CSV con tus tierras. Se reconocen columnas como Pueblo, Polígono, Parcela, Recinto, Nombre (o Paraje), Titular o Referencia catastral.' }),
+    el('p', { class: 'muted', text: 'Si el Excel tiene una hoja por pueblo y no tiene columna de pueblo, se usa el nombre de la hoja. Las filas de «Total» se ignoran. Antes de marcar nada verás una lista para revisar.' }),
+    el('button', { class: 'link-btn', type: 'button', text: 'Descargar una plantilla de ejemplo', onclick: async () => {
+      try { await descargar('/api/importar/plantilla'); } catch (e) { toast(e instanceof OfflineError ? 'Necesitas conexión.' : e.message, { error: true }); }
+    } }),
+    campo('Fichero', fichero), error,
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }), btn));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    const f = fichero.files[0];
+    if (!f) { error.textContent = 'Elige un fichero.'; return; }
+    btn.disabled = true; btn.textContent = 'Leyendo…';
+    try {
+      const fd = new FormData();
+      fd.append('fichero', f);
+      const acc = accounts.active();
+      let resp;
+      try {
+        resp = await fetch('/api/importar/leer', { method: 'POST', body: fd, headers: { Authorization: `Bearer ${acc.token}` } });
+      } catch { throw new OfflineError(); }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new ApiError(resp.status, data);
+      importarRevisar(data.filas, data.avisos || []);
+    } catch (err) {
+      error.textContent = err instanceof OfflineError ? 'Necesitas conexión para importar.' : err.message;
+      btn.disabled = false; btn.textContent = 'Leer el fichero';
+    }
+  });
+  abrirDialogo('Importar tierras', form);
+}
+
+async function importarRevisar(filas, avisos) {
+  const progreso = el('progress', { max: filas.length, value: 0 });
+  const estado = el('p', { role: 'status', text: `Buscando ${filas.length} tierras en SIGPAC…` });
+  abrirDialogo('Importar tierras', avisos.length ? el('div', { class: 'banner' }, avisos.join(' ')) : null, estado, progreso);
+  const resultados = [];
+  for (let i = 0; i < filas.length; i += 10) {
+    try {
+      const r = await api('/api/importar/buscar', { method: 'POST', body: { filas: filas.slice(i, i + 10) }, timeout: 90000 });
+      resultados.push(...r.resultados);
+    } catch (e) {
+      rellenar($('#dialog-body'), el('p', { class: 'form-error', text: e instanceof OfflineError ? 'Se ha perdido la conexión. Vuelve a intentarlo.' : e.message }),
+        el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Volver', onclick: dialogoImportar })));
+      return;
+    }
+    progreso.value = resultados.length;
+    estado.textContent = `Buscando en SIGPAC… ${resultados.length} de ${filas.length}`;
+  }
+  const titularDefecto = el('input', { maxlength: 60, value: store.currentUser()?.display_name || '' });
+  const filasUI = resultados.map((res, i) => {
+    const f = filas[i];
+    const sel = el('input', { type: 'checkbox', checked: res.estado === 'ok', disabled: res.estado !== 'ok' });
+    const [txt, cls] = ESTADOS_IMPORT[res.estado] || ['', ''];
+    const titulo = `${res.pueblo || f.pueblo} · Pol. ${f.poligono ?? '?'} · Parc. ${f.parcela ?? '?'}${f.recinto ? ` · Rec. ${f.recinto}` : ''}`;
+    const detalle = res.estado === 'ok' || res.estado === 'ya'
+      ? `${res.features.length} recinto${res.features.length > 1 ? 's' : ''} · ${fmtHa(res.ha)}` : res.mensaje;
+    return { res, f, sel, nodo: el('label', { class: 'list-item import-fila' }, sel,
+      el('span', { class: 'grow' }, el('span', { class: 'title', text: f.nombre ? `${f.nombre} — ${titulo}` : titulo }),
+        el('span', { class: 'sub', text: `${f.hoja ? `Hoja «${f.hoja}», fila ${f.fila} · ` : `Fila ${f.fila} · `}${detalle}` })),
+      txt && res.estado !== 'ok' ? el('span', { class: cls, text: txt }) : null) };
+  });
+  const cuenta = (e) => resultados.filter((r) => r.estado === e).length;
+  const problemas = resultados.length - cuenta('ok') - cuenta('ya');
+  const btn = el('button', { class: 'btn btn-primary', type: 'button' });
+  const actualizar = () => {
+    const n = filasUI.filter((x) => x.sel.checked).length;
+    btn.textContent = n ? `Marcar ${n} tierra${n > 1 ? 's' : ''}` : 'Nada que marcar';
+    btn.disabled = !n;
+  };
+  filasUI.forEach((x) => x.sel.addEventListener('change', actualizar));
+  actualizar();
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    let recintos = 0;
+    const elegidas = filasUI.filter((x) => x.sel.checked);
+    for (const { res, f } of elegidas) {
+      await store.guardarRecintos(res.features);
+      for (const feat of res.features) {
+        await store.marcarParcela(feat, { nombre: f.nombre, titular: f.titular || titularDefecto.value.trim(), pueblo: res.pueblo });
+        recintos++;
+      }
+    }
+    cerrarDialogo();
+    toast(`Importadas ${elegidas.length} tierras (${recintos} recintos).`);
+    store.sincronizar().catch(() => {});
+  });
+  rellenar($('#dialog-body'),
+    el('p', {}, el('strong', { text: `${cuenta('ok')} encontradas` }),
+      ` · ${cuenta('ya')} ya marcadas · ${problemas} con problemas`),
+    problemas ? el('p', { class: 'muted', text: 'Las que tienen problemas no se marcan. Si falta un pueblo o hay varias coincidencias, añádelo en «Pueblos y titulares» y vuelve a importar.' }) : null,
+    campo('Titular para las filas que no lo traen', titularDefecto),
+    el('div', { class: 'import-lista' }, filasUI.map((x) => x.nodo)),
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }), btn));
+}
+
+const EXPORT_KEY = 'tierras.exportar';
+
+async function dialogoExportar() {
+  let campos;
+  try { campos = (await api('/api/exportar/campos')).campos; } catch (e) {
+    abrirDialogo('Exportar tierras', el('p', { class: 'form-error', text: e instanceof OfflineError ? 'Necesitas conexión para exportar.' : e.message }));
+    return;
+  }
+  let prev = {};
+  try { prev = JSON.parse(localStorage.getItem(EXPORT_KEY)) || {}; } catch { /* nada */ }
+  let formato = prev.formato || 'xlsx';
+  let agrupar = prev.agrupar || 'tierra';
+  const segFormato = el('div', { class: 'seg', role: 'group', 'aria-label': 'Formato' });
+  const pintarFormato = () => rellenar(segFormato, ...[['xlsx', 'Excel'], ['csv', 'CSV'], ['kml', 'Google Earth'], ['geojson', 'QGIS (GeoJSON)']]
+    .map(([v, t]) => el('button', { class: 'btn', type: 'button', text: t, 'aria-pressed': String(formato === v), onclick: () => { formato = v; pintarFormato(); } })));
+  pintarFormato();
+  const segAgrupar = el('div', { class: 'seg', role: 'group', 'aria-label': 'Una fila por' });
+  const pintarAgrupar = () => rellenar(segAgrupar, ...[['tierra', 'Por tierra (parcela)'], ['recinto', 'Por recinto']]
+    .map(([v, t]) => el('button', { class: 'btn', type: 'button', text: t, 'aria-pressed': String(agrupar === v), onclick: () => { agrupar = v; pintarAgrupar(); } })));
+  pintarAgrupar();
+  const marcados = new Set(prev.campos || campos.filter((c) => c.defecto).map((c) => c.clave));
+  const checks = campos.map((c) => {
+    const input = el('input', { type: 'checkbox', checked: marcados.has(c.clave) });
+    return { c, input, nodo: el('label', { class: 'check' }, input, el('span', { text: c.titulo })) };
+  });
+  const gs = grupos();
+  const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : (g.owner_name || 'Otro usuario')])).entries()];
+  const selDueno = duenos.length > 1
+    ? el('select', {}, el('option', { value: '', text: 'Todas las que veo' }), duenos.map(([id, n]) => el('option', { value: String(id), text: n }))) : null;
+  const error = el('p', { class: 'form-error', role: 'alert' });
+  const btn = el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar' });
+  btn.addEventListener('click', async () => {
+    const elegidos = checks.filter((x) => x.input.checked).map((x) => x.c.clave);
+    if (!elegidos.length) { error.textContent = 'Marca al menos un dato.'; return; }
+    localStorage.setItem(EXPORT_KEY, JSON.stringify({ formato, agrupar, campos: elegidos }));
+    const q = new URLSearchParams({ formato, agrupar, campos: elegidos.join(',') });
+    if (selDueno?.value) q.set('dueno', selDueno.value);
+    btn.disabled = true; btn.textContent = 'Preparando…';
+    try {
+      const nombre = await descargar(`/api/exportar?${q}`);
+      toast(`Descargado: ${nombre}`);
+      cerrarDialogo();
+    } catch (e) {
+      error.textContent = e instanceof OfflineError ? 'Necesitas conexión para exportar.' : e.message;
+      btn.disabled = false; btn.textContent = 'Descargar';
+    }
+  });
+  abrirDialogo('Exportar tierras',
+    el('h3', { text: 'Formato' }), segFormato,
+    el('p', { class: 'muted', style: 'margin-top:-0.6rem', text: 'Google Earth y QGIS incluyen el dibujo de cada tierra.' }),
+    el('h3', { text: 'Una fila por' }), segAgrupar,
+    selDueno ? campo('Tierras de', selDueno) : null,
+    el('h3', { text: 'Datos' }),
+    el('div', { class: 'export-campos' }, checks.map((x) => x.nodo)),
+    el('div', { class: 'btn-row' },
+      el('button', { class: 'btn', type: 'button', text: 'Todos', onclick: () => checks.forEach((x) => { x.input.checked = true; }) }),
+      el('button', { class: 'btn', type: 'button', text: 'Los básicos', onclick: () => checks.forEach((x) => { x.input.checked = x.c.defecto; }) })),
+    error,
+    el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }), btn));
 }
 
 function abrirTierra(ref) {

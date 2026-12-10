@@ -312,6 +312,29 @@ ok((await page.textContent('#dialog-body')).includes('Sesiones abiertas') && !(a
 await page.screenshot({ path: `${SHOTS}/21-sesiones.png`, fullPage: true });
 await page.click('#dialog-close');
 
+// 9l. Importar desde CSV y exportar a Excel
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content >> text=Importar');
+await page.setInputFiles('dialog input[type=file]', {
+  name: 'tierras.csv', mimeType: 'text/csv',
+  buffer: Buffer.from('Pueblo;Polígono;Parcela;Nombre\nHuerta del Rey;6;1;El Pico\nBrazacorta;1;7;\nQuintanilla;1;1;\nTOTAL;;;\n'),
+});
+await page.click('dialog button[type=submit]');
+await page.waitForFunction(() => document.querySelector('#dialog-body').textContent.includes('encontradas'), null, { timeout: 15000 });
+const rev = await page.textContent('#dialog-body');
+ok(rev.includes('2 encontradas') && rev.includes('1 con problemas') && rev.includes('Pueblo desconocido') && rev.includes('El Pico'), 'importar: revisa filas encontradas y con problemas');
+await page.screenshot({ path: `${SHOTS}/23-importar.png`, fullPage: true });
+await page.click('dialog >> text=Marcar 2 tierras');
+await page.waitForFunction(() => document.querySelector('#tierras-content').textContent.includes('El Pico'), null, { timeout: 10000 });
+ok((await page.textContent('#tierras-content')).includes('Brazacorta'), 'importar: marca las tierras');
+await page.click('#tierras-content >> text=Exportar');
+await page.waitForSelector('dialog >> text=Datos');
+await page.click('dialog label:has-text("UTM X")');
+await page.screenshot({ path: `${SHOTS}/24-exportar.png`, fullPage: true });
+const [descarga] = await Promise.all([page.waitForEvent('download'), page.click('dialog >> button:has-text("Descargar")')]);
+ok(/^mis-tierras-\d{4}-\d{2}-\d{2}\.xlsx$/.test(descarga.suggestedFilename()), `exporta a Excel (${descarga.suggestedFilename()})`);
+await descarga.saveAs('/tmp/shots/export.xlsx');
+
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });
 await page.click('.tab[data-view=tierras]');
