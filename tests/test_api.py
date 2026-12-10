@@ -517,14 +517,14 @@ def test_exportar(client):
     assert r.status_code == 200 and r.headers["Content-Disposition"].startswith("attachment")
     ws = load_workbook(io.BytesIO(r.data)).active
     rows = list(ws.iter_rows(values_only=True))
-    assert rows[0] == ("Pueblo", "Polígono", "Parcela", "Nombre", "Superficie (ha)", "Perímetro (m)",
+    assert rows[0] == ("Pueblo", "Polígono", "Parcela", "Nombre", "Superficie SIGPAC (ha)", "Perímetro (m)",
                        "UTM X (ETRS89 30N)", "Nº de notas", "Última nota")
     assert rows[1][3] == "La Hoya" and 386 < rows[1][5] < 389 and 458000 < rows[1][6] < 459000
     assert rows[1][7] == 1 and rows[1][8] == "2026-12-01: Sembrado"
     assert rows[3][0] == "TOTAL" and rows[3][4].startswith("=SUM(")
     r = client.get("/api/exportar?formato=csv&campos=nombre,superficie_ha", headers=auth(token))
     texto = r.data.decode("utf-8-sig")
-    assert texto.splitlines()[0] == "Nombre;Superficie (ha)" and ",9" in texto.splitlines()[1]
+    assert texto.splitlines()[0] == "Nombre;Superficie SIGPAC (ha)" and ",9" in texto.splitlines()[1]
     r = client.get("/api/exportar?formato=kml", headers=auth(token))
     assert b"<Placemark><name>La Hoya</name>" in r.data and b"-3.5000000,41.8000000,0" in r.data
     r = client.get("/api/exportar?formato=geojson&campos=nombre", headers=auth(token))
@@ -566,3 +566,53 @@ def test_dueno_al_marcar(client):
     # en la exportación se distingue a los dos «Alberto»
     gj = json.loads(client.get("/api/exportar?formato=geojson&campos=dueno", headers=auth(token)).data)
     assert sorted(f["properties"]["Dueño"] for f in gj["features"]) == ["Alberto (@alberto)", "Alberto (@padre)"]
+
+
+def test_cultivos_color_y_superficie_cultivable(client):
+    import io
+    from openpyxl import load_workbook
+    from app import cultivos
+    import datetime
+    token = setup_admin(client)
+    cfg = client.get("/api/config", headers=auth(token)).json
+    assert any(c["codigo"] == "barbecho" for c in cfg["cultivos"]) and cultivos.CAMPANA_RE.match(cfg["campana"])
+    assert cultivos.campana_actual(datetime.date(2026, 9, 1)) == "2026/27"
+    assert cultivos.campana_actual(datetime.date(2026, 8, 31)) == "2025/26"
+    assert cultivos.desde_texto("TRIGO blando") == "trigo" and cultivos.desde_texto("Barbecho") == "barbecho"
+    assert cultivos.desde_texto("Viñedo") == "vinedo" and cultivos.desde_texto("cosa rara") == "otro"
+    camp = cfg["campana"]
+    p = _parcela(FAKE[0], nombre="La Hoya", color="#ff0000", sup_cultivable=0.5,
+                 cultivos={camp: "trigo", "2025/26": "barbecho", "malo": "trigo", "2024/25": "patatas"})
+    r = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [p]}).json
+    q = [x for x in r["parcelas"] if x["key"] == p["key"]][0]
+    assert q["color"] == "#ff0000" and q["sup_cultivable"] == 0.5
+    assert q["cultivos"] == {camp: "trigo", "2025/26": "barbecho"}
+    # color no válido y superficie mayor que la de SIGPAC se corrigen
+    p2 = dict(p, color="red;x", sup_cultivable=999, updated_at=p["updated_at"] + 10)
+    r = client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [p2]}).json
+    q = [x for x in r["parcelas"] if x["key"] == p["key"]][0]
+    assert q["color"] == "" and q["sup_cultivable"] <= q["ha"] * 1.05 + 0.011
+    p3 = dict(p, sup_cultivable=0.5, updated_at=p["updated_at"] + 20)
+    client.post("/api/sync", headers=auth(token), json={"since": 0, "parcelas": [p3]})
+    x = client.get(f"/api/exportar?formato=xlsx&campos=nombre,superficie_ha,cultivable_ha,cultivo&campana={camp}",
+                   headers=auth(token))
+    rows = list(load_workbook(io.BytesIO(x.data)).active.iter_rows(values_only=True))
+    assert rows[0] == ("Nombre", "Superficie SIGPAC (ha)", "Superficie cultivable (ha)", "Cultivo")
+    assert rows[1][0] == "La Hoya" and rows[1][2] == 0.5 and rows[1][3] == "Trigo"
+    assert rows[2][0] == "TOTAL" and rows[2][2].startswith("=SUM(")
+    x = client.get("/api/exportar?formato=csv&campos=nombre,cultivo&campana=2025/26", headers=auth(token))
+    assert x.data.decode("utf-8-sig").splitlines()[1] == "La Hoya;Barbecho"
+
+
+def test_importar_cultivo_y_cultivable(client):
+    import io
+    from openpyxl import Workbook
+    from app import importexport
+    wb = Workbook(); ws = wb.active
+    ws.append(["Pueblo", "Polígono", "Parcela", "Nombre", "Cultivo", "Superficie cultivable"])
+    ws.append(["Huerta de Rey", 5, 12, "La Hoya", "Cebada", "1,75"])
+    ws.append(["Huerta de Rey", 5, 13, "El Pico", "", None])
+    buf = io.BytesIO(); wb.save(buf)
+    filas, _ = importexport.leer_fichero("t.xlsx", buf.getvalue())
+    assert filas[0]["cultivo"] == "Cebada" and filas[0]["cultivable"] == 1.75
+    assert filas[1]["cultivo"] == "" and filas[1]["cultivable"] is None

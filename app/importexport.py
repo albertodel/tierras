@@ -42,6 +42,17 @@ def buscar_pueblo(nombre, pueblos):
     return None
 
 
+def _decimal(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    try:
+        return float(str(v).strip().replace(".", "").replace(",", ".")) if "," in str(v) else float(str(v).strip())
+    except ValueError:
+        return None
+
+
 def _entero(v):
     if v is None:
         return None
@@ -63,6 +74,8 @@ SINONIMOS = {
     "nombre": ("nombre", "paraje", "denominacion", "finca", "nombre tierra", "sitio"),
     "titular": ("titular", "propietario", "dueno", "titularidad"),
     "refcat": ("referencia catastral", "ref catastral", "refcat", "referencia", "rc", "ref cat"),
+    "cultivo": ("cultivo", "siembra", "sembrado", "producto", "cultivo campana"),
+    "cultivable": ("superficie cultivable", "sup cultivable", "cultivable", "ha cultivables", "superficie util"),
 }
 
 
@@ -136,7 +149,9 @@ def leer_fichero(nombre_fichero, datos):
             fila = {"hoja": hoja, "fila": i, "pueblo": str(get("pueblo") or hoja or "").strip(),
                     "poligono": pol, "parcela": par, "recinto": _entero(get("recinto")),
                     "nombre": str(get("nombre") or "").strip()[:80],
-                    "titular": str(get("titular") or "").strip()[:60]}
+                    "titular": str(get("titular") or "").strip()[:60],
+                    "cultivo": str(get("cultivo") or "").strip()[:40],
+                    "cultivable": _decimal(get("cultivable"))}
             if pol is None or par is None:
                 fila["error"] = "Falta el polígono o la parcela."
             filas.append(fila)
@@ -296,7 +311,9 @@ CAMPOS = [  # (clave, título, por defecto)
     ("recintos", "Recinto(s)", True),
     ("nombre", "Nombre", True),
     ("dueno", "Dueño", True),
-    ("superficie_ha", "Superficie (ha)", True),
+    ("superficie_ha", "Superficie SIGPAC (ha)", True),
+    ("cultivable_ha", "Superficie cultivable (ha)", True),
+    ("cultivo", "Cultivo", True),
     ("perimetro_m", "Perímetro (m)", True),
     ("ref_sigpac", "Referencia SIGPAC", False),
     ("lat", "Latitud", False),
@@ -311,7 +328,7 @@ CAMPOS = [  # (clave, título, por defecto)
 TITULOS = {k: t for k, t, _ in CAMPOS}
 
 
-def filas_exportacion(parcelas, notas, agrupar="tierra"):
+def filas_exportacion(parcelas, notas, agrupar="tierra", campana="", nombres_cultivo=None):
     """`parcelas`: dicts con key, nombre, titular, pueblo, props, geom, ha, owner_name.
     `notas`: dicts con parcela_key, fecha, texto. Devuelve (filas, geometrías)."""
     grupos = {}
@@ -342,7 +359,12 @@ def filas_exportacion(parcelas, notas, agrupar="tierra"):
         ref = f"{pr['provincia']}:{pr['municipio']}:{pr['agregado']}:{pr['zona']}:{pr['poligono']}:{pr['parcela']}"
         if agrupar == "recinto":
             ref += f":{pr['recinto']}"
+        cult = sorted({(r.get("cultivos") or {}).get(campana) for r in recs} - {None})
+        nombres_cultivo = nombres_cultivo or {}
         filas.append({
+            "cultivable_ha": round(sum((r["sup_cultivable"] if r.get("sup_cultivable") is not None else (r["ha"] or 0))
+                                       for r in recs), 4),
+            "cultivo": ", ".join(nombres_cultivo.get(c, c) for c in cult),
             "pueblo": recs[0].get("pueblo") or "",
             "poligono": pr["poligono"], "parcela": pr["parcela"],
             "recintos": ", ".join(str(r["props"]["recinto"]) for r in recs),
@@ -375,7 +397,7 @@ def a_xlsx(filas, campos):
         cell.alignment = Alignment(vertical="center", wrap_text=True)
     for f in filas:
         ws.append([f[c] for c in campos])
-    formatos = {"superficie_ha": "0.0000", "perimetro_m": "#,##0", "utm_x": "0", "utm_y": "0", "lat": "0.000000", "lon": "0.000000"}
+    formatos = {"superficie_ha": "0.0000", "cultivable_ha": "0.0000", "perimetro_m": "#,##0", "utm_x": "0", "utm_y": "0", "lat": "0.000000", "lon": "0.000000"}
     for j, c in enumerate(campos, start=1):
         letra = get_column_letter(j)
         ancho = max(len(TITULOS[c]), *(len(str(f[c])) for f in filas)) if filas else len(TITULOS[c])
@@ -383,14 +405,15 @@ def a_xlsx(filas, campos):
         if c in formatos:
             for row in ws.iter_rows(min_row=2, min_col=j, max_col=j):
                 row[0].number_format = formatos[c]
-    if "superficie_ha" in campos and filas:
-        j = campos.index("superficie_ha") + 1
-        letra = get_column_letter(j)
-        fila_total = len(filas) + 2
-        ws.cell(row=fila_total, column=1, value="TOTAL").font = Font(bold=True)
-        celda = ws.cell(row=fila_total, column=j, value=f"=SUM({letra}2:{letra}{fila_total - 1})")
-        celda.font = Font(bold=True)
-        celda.number_format = "0.0000"
+    fila_total = len(filas) + 2
+    for col in ("superficie_ha", "cultivable_ha"):
+        if col in campos and filas:
+            j = campos.index(col) + 1
+            letra = get_column_letter(j)
+            ws.cell(row=fila_total, column=1, value="TOTAL").font = Font(bold=True)
+            celda = ws.cell(row=fila_total, column=j, value=f"=SUM({letra}2:{letra}{fila_total - 1})")
+            celda.font = Font(bold=True)
+            celda.number_format = "0.0000"
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(campos))}{len(filas) + 1}"
     out = io.BytesIO()
@@ -446,15 +469,17 @@ def plantilla_xlsx():
     wb = Workbook()
     ws = wb.active
     ws.title = "Tierras"
-    ws.append(["Pueblo", "Polígono", "Parcela", "Recinto", "Nombre", "Titular"])
+    ws.append(["Pueblo", "Polígono", "Parcela", "Recinto", "Nombre", "Cultivo", "Superficie cultivable"])
     for c in ws[1]:
         c.font = Font(bold=True)
-    ws.append(["Huerta de Rey", 5, 12, None, "La Hoya", "Papá"])
-    ws.append(["Brazacorta", 1, 7, 2, "El Monte", ""])
+    ws.append(["Huerta de Rey", 5, 12, None, "La Hoya", "Trigo", 1.75])
+    ws.append(["Brazacorta", 1, 7, 2, "El Monte", "Barbecho", None])
     ws2 = wb.create_sheet("Instrucciones")
     for linea in [
         "Una fila por tierra. Pueblo, Polígono y Parcela son obligatorios.",
         "Recinto es opcional: si se deja vacío, se marcan todos los recintos de la parcela.",
+        "Cultivo (opcional) es el de la campaña actual: trigo, cebada, avena, barbecho, girasol...",
+        "Superficie cultivable (opcional) en hectáreas; si se deja vacía se usa la de SIGPAC.",
         "Si el Excel tiene una hoja por pueblo, se puede quitar la columna Pueblo: se usa el nombre de la hoja.",
         "En lugar de Polígono y Parcela se puede poner una columna «Referencia catastral» (14 caracteres de rústica).",
         "Las filas con la palabra «Total» se ignoran.",

@@ -2,7 +2,7 @@
 /* global L */
 import { api, OfflineError } from './api.js';
 import * as store from './store.js';
-import { colorDueno, debounce, el, refLabel } from './util.js';
+import { colorDueno, debounce, el, parcelaRef, refLabel } from './util.js';
 import { conjuntos, medidasTierra } from './geo.js';
 
 const MIN_ZOOM_RECINTOS = 15;
@@ -196,33 +196,61 @@ export function recintosDeParcela(ref, parcelaRef) {
 }
 
 // ---- Tierras marcadas ----
-const etiquetas = [];
+// Color de cada tierra: lo decide la app (por dueño, por cultivo o el elegido).
+let colorDe = (p) => colorDueno(p.owner_id);
+export function setColores(fn) { colorDe = fn; pintarMias(); }
+
+// Una etiqueta por tierra (en su recinto más grande), no una por recinto.
+const etiquetas = [];   // [{layer, texto, ha}]
 function pintarMias() {
   if (!map) return;
   misLayer.clearLayers();
   etiquetas.length = 0;
+  const porTierra = new Map();
   for (const p of store.parcelasActivas()) {
-    const color = colorDueno(p.owner_id);
+    const color = colorDe(p);
     const feature = { type: 'Feature', id: p.key, properties: p.props, geometry: p.geom };
     const layer = L.geoJSON(feature, {
       style: { color, weight: 4, opacity: 1, fillColor: color, fillOpacity: 0.28 },
       bubblingMouseEvents: false,
     });
     layer.on('click', (ev) => { L.DomEvent.stopPropagation(ev); if (medicion) clicMedicion(feature, ev); else onSelect(feature, true, ev.latlng); });
-    const label = el('span', { text: p.nombre || `${p.props.poligono}/${p.props.parcela}` });
-    layer.bindTooltip(label, { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
     layer.addTo(misLayer);
-    etiquetas.push(layer);
+    const ref = `${parcelaRef(p.props)}|${p.owner_id || 0}`;
+    const t = porTierra.get(ref) || { nombre: '', mayor: null, ha: 0, props: p.props };
+    if (!t.nombre && p.nombre) t.nombre = p.nombre;
+    if (!t.mayor || (p.ha || 0) > t.mayorHa) { t.mayor = layer; t.mayorHa = p.ha || 0; }
+    t.ha += p.ha || 0;
+    porTierra.set(ref, t);
+  }
+  for (const t of porTierra.values()) {
+    const texto = t.nombre || `${t.props.poligono}/${t.props.parcela}`;
+    t.mayor.bindTooltip(el('span', { text: texto }), { permanent: true, direction: 'center', className: 'parcela-label', interactive: false });
+    etiquetas.push({ layer: t.mayor, texto, clave: texto.trim().toLowerCase(), ha: t.ha });
   }
   actualizarEtiquetas();
 }
 
+// Al alejarse, si dos etiquetas con el mismo nombre quedan cerca en la pantalla,
+// solo se ve la de la tierra más grande (así se pueden leer).
+const SEPARACION_PX = 140;
 function actualizarEtiquetas() {
+  if (!map) return;
   const show = map.getZoom() >= 14;
-  for (const layer of etiquetas) {
-    if (show) layer.openTooltip(); else layer.closeTooltip();
+  const vistas = [];
+  for (const e of [...etiquetas].sort((a, b) => b.ha - a.ha)) {
+    let punto = null;
+    try { punto = map.latLngToContainerPoint(e.layer.getBounds().getCenter()); } catch { /* sin geometría */ }
+    const tapada = show && punto && Number.isFinite(punto.x) && vistas.some((v) => v.clave === e.clave
+      && Math.hypot(v.punto.x - punto.x, v.punto.y - punto.y) < SEPARACION_PX);
+    e.visible = show && !tapada;
+    if (e.visible) {
+      e.layer.openTooltip();
+      if (punto && Number.isFinite(punto.x)) vistas.push({ clave: e.clave, punto });
+    } else e.layer.closeTooltip();
   }
 }
+export function etiquetasVisibles() { return etiquetas.filter((e) => e.visible).map((e) => e.texto); }
 
 // ---- Resaltar y centrar ----
 export function resaltar(features, { zoom = true, color = '#ffffff' } = {}) {

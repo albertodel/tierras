@@ -334,3 +334,24 @@ progress { width: 100%; height: 1.4rem; accent-color: var(--primary); }
 .leyenda ul { list-style: none; margin: 0; padding: 0 0.8rem 0.6rem; }
 .leyenda li { display: flex; align-items: center; gap: 0.5rem; padding: 0.15rem 0; }
 .leyenda .muestra { width: 1.4rem; height: 0.95rem; border-radius: 0.2rem; flex: none; border: 3px solid currentColor; }
+
+/* v1.0.13: colorear por, métricas de cultivos y colores propios */
+.leyenda-modo { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0 0.8rem 0.4rem; }
+.leyenda-modo label { display: flex; align-items: center; gap: 0.4rem; }
+.leyenda-modo select { min-height: 2.25rem; padding: 0.1rem 0.4rem; font-size: 0.95em; width: auto; }
+.metricas-cab { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.metricas-cab h2 { margin: 0; font-size: 1.15em; }
+.metricas-cab select { width: auto; min-height: 2.5rem; }
+.barras { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.45rem; }
+.barras li { display: grid; grid-template-columns: minmax(6.5rem, auto) 1fr auto; align-items: center; gap: 0.6rem; }
+.barra-nombre { display: flex; align-items: center; gap: 0.3rem; }
+.barra { height: 0.9rem; background: rgb(127 127 127 / 0.18); border-radius: 0.45rem; overflow: hidden; }
+.barra > span { display: block; height: 100%; border-radius: 0.45rem; min-width: 2px; }
+.barra-valor { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 30rem) { .barras li { grid-template-columns: 1fr auto; } .barra { grid-column: 1 / -1; grid-row: 2; } }
+.muestras { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.4rem; }
+.muestra-color { width: var(--tap); height: var(--tap); border-radius: 50%; border: 2px solid rgb(0 0 0 / 0.3); cursor: pointer; padding: 0; }
+.muestra-color.ninguno { background: transparent; color: inherit; font-size: 1.1em; }
+.muestra-color[aria-pressed="true"] { outline: 4px solid var(--primary); outline-offset: 2px; }
+.fila-campos { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+.fila-campos > * { flex: 1 1 9rem; }

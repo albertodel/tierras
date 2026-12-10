@@ -100,9 +100,12 @@ export function parcelasActivas() {
 
 // `dueno` ({id, display_name, username}) solo lo usa el administrador; el servidor
 // lo ignora para el resto (lo que marca cada uno es suyo).
-export async function marcarParcela(feature, { nombre = '', pueblo = '', dueno = null }) {
+export async function marcarParcela(feature, { nombre = '', pueblo = '', dueno = null, cultivo = null, campana = null, sup_cultivable }) {
   const prev = state.parcelas.get(feature.id);
   const vivo = prev && !prev.deleted;
+  // Se conservan el color, el cultivo y la superficie cultivable si ya estaba marcada.
+  const cultivos = { ...(vivo ? prev.cultivos || {} : {}) };
+  if (cultivo && campana) cultivos[campana] = cultivo;
   const d = dueno && user.is_admin ? dueno
     : vivo ? { id: prev.owner_id, display_name: prev.owner_name, username: prev.owner_username }
       : { id: user.id, display_name: user.display_name, username: user.username };
@@ -111,6 +114,8 @@ export async function marcarParcela(feature, { nombre = '', pueblo = '', dueno =
     ha: feature.properties.ha || 0, deleted: false, updated_at: Date.now(),
     rev: prev?.rev || 0,
     owner_id: d.id, owner_name: d.display_name, owner_username: d.username,
+    color: vivo ? prev.color || '' : '', cultivos,
+    sup_cultivable: sup_cultivable !== undefined ? sup_cultivable : (vivo ? prev.sup_cultivable ?? null : null),
   };
   await encolar('parcela', item);
   return item;

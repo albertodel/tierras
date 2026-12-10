@@ -140,6 +140,14 @@ def _migrar(conn):
         conn.execute("ALTER TABLE tokens ADD COLUMN ip TEXT")
     if "last_ip" not in cols:
         conn.execute("ALTER TABLE tokens ADD COLUMN last_ip TEXT")
+    # v1.0.13: color elegido, superficie cultivable y cultivo por campaña.
+    cols = _columnas(conn, "parcelas")
+    if "color" not in cols:
+        conn.execute("ALTER TABLE parcelas ADD COLUMN color TEXT NOT NULL DEFAULT ''")
+    if "sup_cultivable" not in cols:
+        conn.execute("ALTER TABLE parcelas ADD COLUMN sup_cultivable REAL")
+    if "cultivos" not in cols:
+        conn.execute("ALTER TABLE parcelas ADD COLUMN cultivos TEXT NOT NULL DEFAULT '{}'")
     conn.execute("""CREATE TABLE IF NOT EXISTS login_fallos (
         clave TEXT NOT NULL, ts INTEGER NOT NULL)""")
     conn.execute("CREATE INDEX IF NOT EXISTS login_fallos_clave ON login_fallos(clave, ts)")

@@ -10,9 +10,9 @@ from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 import unicodedata
 
-from . import auth, avisos, catastro, db, importexport, sigpac, tiles
+from . import auth, avisos, catastro, cultivos, db, importexport, sigpac, tiles
 
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 MAX_GEOM_BYTES = 300_000
 MAX_TEXT = 5000
@@ -319,7 +319,9 @@ def create_app():
     @app.get("/api/config")
     @auth.login_required
     def get_config():
-        return jsonify(pueblos=db.get_config("pueblos"), titulares=db.get_config("titulares"))
+        return jsonify(pueblos=db.get_config("pueblos"), titulares=db.get_config("titulares"),
+                       cultivos=[{"codigo": c, "nombre": n, "color": col} for c, n, col in cultivos.CULTIVOS],
+                       campana=cultivos.campana_actual())
 
     @app.put("/api/config")
     @auth.admin_required
@@ -452,7 +454,9 @@ def create_app():
                 "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
                 "deleted": bool(r["deleted"]), "updated_at": r["updated_at"], "rev": r["rev"],
                 "owner_id": r["owner_id"], "owner_name": r["owner_name"] or "",
-                "owner_username": r["owner_username"] or ""}
+                "owner_username": r["owner_username"] or "",
+                "color": r["color"] or "", "sup_cultivable": r["sup_cultivable"],
+                "cultivos": json.loads(r["cultivos"] or "{}")}
 
     def nota_out(r):
         return {"id": r["id"], "parcela_key": r["parcela_key"], "fecha": r["fecha"], "texto": r["texto"],
@@ -500,16 +504,27 @@ def create_app():
         ha = sigpac.area_ha(geom)
         clean_props["ha"] = ha
         clean_props["key"] = key
+        color = _str(item.get("color"), 7)
+        if color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            color = ""
+        sup = item.get("sup_cultivable")
+        try:
+            sup = None if sup in (None, "") else max(0.0, min(float(sup), ha * 1.05 + 0.01))
+        except (TypeError, ValueError):
+            sup = None
         rev = db.next_rev(conn)
         conn.execute(
             "INSERT INTO parcelas(key, nombre, titular, pueblo, props, geom, ha, deleted, updated_at, updated_by, rev,"
-            " owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET nombre=excluded.nombre,"
+            " owner_id, color, sup_cultivable, cultivos) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET nombre=excluded.nombre,"
             " titular=excluded.titular, pueblo=excluded.pueblo, props=excluded.props, geom=excluded.geom,"
             " ha=excluded.ha, deleted=excluded.deleted, updated_at=excluded.updated_at,"
-            " updated_by=excluded.updated_by, rev=excluded.rev, owner_id=excluded.owner_id",
+            " updated_by=excluded.updated_by, rev=excluded.rev, owner_id=excluded.owner_id, color=excluded.color,"
+            " sup_cultivable=excluded.sup_cultivable, cultivos=excluded.cultivos",
             (key, _str(item.get("nombre"), 80), _str(item.get("titular"), 60), _str(item.get("pueblo"), 60),
              json.dumps(clean_props), json.dumps(geom), ha, 1 if item.get("deleted") else 0,
-             updated, g.user["id"], rev, owner))
+             updated, g.user["id"], rev, owner, color, sup,
+             json.dumps(cultivos.limpiar(item.get("cultivos")))))
         return None
 
     def apply_nota(conn, item, now, rechazos, vis):
@@ -612,7 +627,9 @@ def create_app():
             return err("fichero", str(e))
         if not filas:
             return err("vacio", " ".join(avisos_) or "No se ha encontrado ninguna tierra en el fichero.")
-        return jsonify(filas=filas, avisos=avisos_)
+        for fila in filas:
+            fila["cultivo_codigo"] = cultivos.desde_texto(fila.get("cultivo"))
+        return jsonify(filas=filas, avisos=avisos_, campana=cultivos.campana_actual())
 
     @app.post("/api/importar/buscar")
     @auth.login_required
@@ -645,12 +662,16 @@ def create_app():
             args.append(int(dueno))
         parcelas = [{"key": r["key"], "nombre": r["nombre"], "titular": r["titular"], "pueblo": r["pueblo"],
                      "props": json.loads(r["props"]), "geom": json.loads(r["geom"]), "ha": r["ha"],
+                     "sup_cultivable": r["sup_cultivable"], "cultivos": json.loads(r["cultivos"] or "{}"),
                      "owner_name": f"{r['owner_name']} (@{r['owner_username']})" if r["owner_username"] else ""}
                     for r in conn.execute(sql, args)]
         fn, an = filtro_notas(vis)
         notas = [dict(r) for r in conn.execute(
             f"SELECT n.parcela_key, n.fecha, n.texto FROM notas n WHERE n.deleted = 0 AND {fn}", an)]
-        filas = importexport.filas_exportacion(parcelas, notas, agrupar)
+        campana = request.args.get("campana", "")
+        if not cultivos.CAMPANA_RE.match(campana):
+            campana = cultivos.campana_actual()
+        filas = importexport.filas_exportacion(parcelas, notas, agrupar, campana, cultivos.NOMBRES)
         fecha = __import__("datetime").date.today().isoformat()
         tipos = {
             "xlsx": (importexport.a_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),

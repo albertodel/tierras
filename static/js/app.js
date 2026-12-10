@@ -8,13 +8,14 @@ import * as offline from './offline.js';
 import * as impresion from './print.js';
 import * as store from './store.js';
 import {
-  colorDueno, el, fmtFecha, fmtHa, fmtMes, icon, initials, parcelaRef, refLabel, toast, today,
+  COLORES_ELEGIBLES, SIN_CULTIVO, campanaActual, colorDueno, el, fmtFecha, fmtHa, fmtMes, icon, initials,
+  listaCampanas, parcelaRef, refLabel, toast, today,
 } from './util.js';
 
 const $ = (sel) => document.querySelector(sel);
 // Como replaceChildren, pero ignorando los huecos (null/undefined/false) en lugar de pintarlos como texto.
 const rellenar = (nodo, ...hijos) => nodo.replaceChildren(...hijos.flat().filter((h) => h !== null && h !== undefined && h !== false));
-let config = { pueblos: [], titulares: [] };
+let config = { pueblos: [], titulares: [], cultivos: [] };
 let usuariosConocidos = [];   // [{id, display_name, username}] para el selector de dueño (admin)
 let vistaActual = 'mapa';
 let mapaIniciado = false;
@@ -153,13 +154,15 @@ async function entrarEnApp(acc) {
   $('#app').hidden = false;
   $('#avatar-btn').textContent = initials(acc.display_name);
   $('#avatar-btn').setAttribute('aria-label', `Cuenta de ${acc.display_name} y ajustes`);
-  cargarConfig();
+  cargarPreferenciasColor(acc);
+  cargarConfig().then(() => { if (mapaIniciado) mapa.setColores(colorDe); renderTodo(); });
   if (acc.is_admin) cargarUsuarios().then(renderTodo);
   if (!mapaIniciado) {
     mapa.init({ onSelectFeature: abrirRecinto, onLongPress: abrirPunto, onMapClick: clicEnMapa, setHint: (t) => { $('#map-hint').textContent = t; } });
     pintarBotonCapas();
     mapaIniciado = true;
   }
+  mapa.setColores(colorDe);
   mostrarVista(vistaActual);
   renderTodo();
   store.sincronizar().catch(() => {});
@@ -258,6 +261,10 @@ function grupos() {
     g.owner_username = first.owner_username;
     g.mia = store.esMia(first);
     g.editable = store.puedeEditarParcela(first);
+    g.color = g.recintos.find((r) => r.color)?.color || '';
+    g.cultivo = g.recintos.map((r) => r.cultivos?.[campanaSel]).find(Boolean) || '';
+    g.cultivable = g.recintos.reduce((t, r) => t + cultivableDe(r), 0);
+    g.cultivableCambiada = g.recintos.some((r) => (r.sup_cultivable ?? null) !== null);
   }
   return [...map.values()];
 }
@@ -279,21 +286,94 @@ function etiquetaDueno(g) {
   return nombreDueno(g.owner_id, g.owner_name, g.owner_username);
 }
 
+// ---- Colores de las tierras: por dueño, por cultivo o el que elija cada uno ----
+// Se guarda por cuenta: el administrador empieza «por dueño» y el resto «mi color».
+let modoColor = 'dueno';
+let campanaSel = campanaActual();
+const MODOS_COLOR = [['dueno', 'Dueño'], ['cultivo', 'Cultivo'], ['propio', 'Mi color']];
+
+function cargarPreferenciasColor(acc) {
+  modoColor = localStorage.getItem(`tierras.colorear.${acc.id}`) || (acc.is_admin ? 'dueno' : 'propio');
+  campanaSel = localStorage.getItem(`tierras.campana.${acc.id}`) || campanaActual();
+}
+function setModoColor(m) {
+  modoColor = m;
+  localStorage.setItem(`tierras.colorear.${store.currentUser()?.id}`, m);
+  if (mapaIniciado) mapa.setColores(colorDe);
+  renderTodo();
+}
+function setCampana(c) {
+  campanaSel = c;
+  localStorage.setItem(`tierras.campana.${store.currentUser()?.id}`, c);
+  if (mapaIniciado && modoColor === 'cultivo') mapa.setColores(colorDe);
+  renderTodo();
+}
+function cultivoInfo(codigo) {
+  return (config.cultivos || []).find((c) => c.codigo === codigo) || null;
+}
+function nombreCultivo(codigo) {
+  return codigo ? cultivoInfo(codigo)?.nombre || codigo : 'Sin indicar';
+}
+function colorDe(p) {
+  if (modoColor === 'cultivo') return cultivoInfo(p.cultivos?.[campanaSel])?.color || SIN_CULTIVO;
+  if (modoColor === 'propio') return p.color || colorDueno(p.owner_id);
+  return colorDueno(p.owner_id);
+}
+// Superficie para las métricas: la cultivable si se ha puesto; si no, la de SIGPAC.
+const cultivableDe = (p) => (p.sup_cultivable ?? null) !== null ? p.sup_cultivable : (p.ha || 0);
+
 let leyendaAbierta = localStorage.getItem('tierras.leyenda') !== '0';
 
-function renderLeyenda() {
-  const box = $('#leyenda');
-  if (!box) return;
+function itemsLeyenda() {
   const yo = store.currentUser();
+  const gs = grupos();
+  if (modoColor === 'cultivo') {
+    const ha = new Map();
+    for (const g of gs) ha.set(g.cultivo || '', (ha.get(g.cultivo || '') || 0) + g.cultivable);
+    const orden = (config.cultivos || []).map((c) => c.codigo);
+    return [...ha.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : orden.indexOf(a[0]) - orden.indexOf(b[0])))
+      .map(([c, h]) => {
+        const color = c ? cultivoInfo(c)?.color || SIN_CULTIVO : SIN_CULTIVO;
+        return [`background:${color}66;color:${color}`, `${c ? nombreCultivo(c) : 'Sin indicar'} · ${fmtHa(h)}`];
+      });
+  }
+  if (modoColor === 'propio') {
+    // Cada color con las tierras que lo llevan; las que no tienen color elegido, por dueño.
+    const porColor = new Map();
+    for (const g of gs) {
+      const color = colorDe(g.recintos[0]);
+      if (!porColor.has(color)) porColor.set(color, { nombres: [], defecto: [] });
+      const e = porColor.get(color);
+      if (g.color) e.nombres.push(nombreGrupo(g)); else e.defecto.push(g);
+    }
+    return [...porColor.entries()].map(([color, e]) => {
+      const partes = [];
+      if (e.nombres.length) {
+        const n = [...new Set(e.nombres)].sort((a, b) => a.localeCompare(b, 'es'));
+        partes.push(n.length > 3 ? `${n.slice(0, 3).join(', ')} y ${n.length - 3} más` : n.join(', '));
+      }
+      if (e.defecto.length) {
+        const g = e.defecto[0];
+        partes.push(!g.owner_id || g.owner_id === yo?.id ? 'Sin color elegido' : etiquetaDueno(g));
+      }
+      return [`background:${color}66;color:${color}`, partes.join(' · ')];
+    }).sort((a, b) => a[1].localeCompare(b[1], 'es'));
+  }
   const duenos = new Map();
   for (const p of store.parcelasActivas()) {
     const id = p.owner_id || yo?.id;
     if (!duenos.has(id)) duenos.set(id, id === yo?.id ? 'Tus tierras' : nombreDueno(id, p.owner_name, p.owner_username));
   }
-  const capas = mapaIniciado ? mapa.getCapas() : { recintos: true, catastro: false };
-  const items = [...duenos.entries()]
+  return [...duenos.entries()]
     .sort((a, b) => (a[0] === yo?.id ? -1 : b[0] === yo?.id ? 1 : a[1].localeCompare(b[1], 'es')))
     .map(([id, texto]) => [`background:${colorDueno(id)}66;color:${colorDueno(id)}`, texto]);
+}
+
+function renderLeyenda() {
+  const box = $('#leyenda');
+  if (!box) return;
+  const capas = mapaIniciado ? mapa.getCapas() : { recintos: true, catastro: false };
+  const items = itemsLeyenda();
   if (capas.recintos) items.push(['color:#ffe100;background:transparent', 'Recintos SIGPAC']);
   if (capas.catastro) items.push(['color:#d32f2f;background:transparent;border-width:2px', 'Parcelas del Catastro']);
   items.push(['color:#555;background:transparent;border-style:dashed', 'Seleccionada (borde discontinuo)']);
@@ -303,7 +383,17 @@ function renderLeyenda() {
     localStorage.setItem('tierras.leyenda', leyendaAbierta ? '1' : '0');
     renderLeyenda();
   });
-  rellenar(box, boton, leyendaAbierta ? el('ul', {}, items.map(([estilo, texto]) => el('li', {},
+  let selector = null;
+  if (leyendaAbierta && store.parcelasActivas().length) {
+    const modo = el('select', { 'aria-label': 'Colorear las tierras por' },
+      MODOS_COLOR.map(([v, t]) => el('option', { value: v, text: t, selected: v === modoColor })));
+    modo.addEventListener('change', () => setModoColor(modo.value));
+    const camp = modoColor === 'cultivo' ? el('select', { 'aria-label': 'Campaña' },
+      listaCampanas(campanaActual()).map((c) => el('option', { value: c, text: c, selected: c === campanaSel }))) : null;
+    camp?.addEventListener('change', () => setCampana(camp.value));
+    selector = el('div', { class: 'leyenda-modo' }, el('label', {}, el('span', { text: 'Colorear por' }), modo), camp);
+  }
+  rellenar(box, boton, selector, leyendaAbierta ? el('ul', {}, items.map(([estilo, texto]) => el('li', {},
     el('span', { class: 'muestra', style: estilo, 'aria-hidden': 'true' }), el('span', { text: texto })))) : null);
 }
 
@@ -885,6 +975,7 @@ function renderTierras() {
   cont.append(el('div', { class: 'card summary' },
     el('div', {}, el('div', { class: 'big', text: fmtHa(totalHa) }), el('div', { class: 'muted', text: 'en total' })),
     el('div', {}, el('div', { class: 'big', text: String(gs.length) }), el('div', { class: 'muted', text: gs.length === 1 ? 'tierra' : 'tierras' }))));
+  cont.append(tarjetaMetricas(gs.filter((g) => !filtroDueno || String(g.owner_id || 0) === filtroDueno)));
 
   if (gs.length > 8) {
     const buscar = el('input', { type: 'search', placeholder: 'Buscar por nombre, pueblo o polígono', value: filtroTierras });
@@ -925,10 +1016,11 @@ function renderTierras() {
       const n = notas.filter((x) => g.keys.has(x.parcela_key)).length;
       const pend = g.recintos.some((r) => r._pend);
       ul.append(el('li', {}, el('button', { class: 'list-item', type: 'button', onclick: () => abrirTierra(g.ref) },
-        el('span', { class: 'dot', style: `background:${colorDueno(g.owner_id)}` }),
+        el('span', { class: 'dot', style: `background:${colorDe(g.recintos[0])}` }),
         el('span', { class: 'grow' },
           el('span', { class: 'title', text: nombreGrupo(g) }),
-          el('span', { class: 'sub' }, [g.nombre ? refLabel(g.props) : null, g.recintos.length > 1 ? `${g.recintos.length} recintos` : null,
+          el('span', { class: 'sub' }, [g.nombre ? refLabel(g.props) : null, g.cultivo ? nombreCultivo(g.cultivo) : null,
+            g.recintos.length > 1 ? `${g.recintos.length} recintos` : null,
             n ? `${n} nota${n > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '),
           g.mia ? null : ' ', g.mia ? null : el('span', { class: 'badge', text: `de ${etiquetaDueno(g)}` }),
           pend ? ' ' : null, pend ? el('span', { class: 'badge pend', text: 'por enviar' }) : null)),
@@ -937,6 +1029,33 @@ function renderTierras() {
     }
     cont.append(ul);
   }
+}
+
+// Hectáreas por cultivo de la campaña elegida (con la superficie cultivable).
+function tarjetaMetricas(gs) {
+  const camp = el('select', { 'aria-label': 'Campaña' },
+    listaCampanas(campanaActual()).map((c) => el('option', { value: c, text: `Campaña ${c}`, selected: c === campanaSel })));
+  camp.addEventListener('change', () => setCampana(camp.value));
+  const total = gs.reduce((t, g) => t + g.cultivable, 0);
+  const sigpac = gs.reduce((t, g) => t + g.ha, 0);
+  const ha = new Map();
+  for (const g of gs) ha.set(g.cultivo || '', (ha.get(g.cultivo || '') || 0) + g.cultivable);
+  const orden = (config.cultivos || []).map((c) => c.codigo);
+  const filas = [...ha.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : b[1] - a[1] || orden.indexOf(a[0]) - orden.indexOf(b[0])));
+  const pct = (h) => (total > 0 ? Math.round((h / total) * 100) : 0);
+  const sinNada = filas.length === 1 && filas[0][0] === '';
+  return el('div', { class: 'card metricas' },
+    el('div', { class: 'metricas-cab' }, el('h2', { text: 'Cultivos' }), camp),
+    el('p', { class: 'muted', text: Math.abs(total - sigpac) > 0.005
+      ? `${fmtHa(total)} cultivables de ${fmtHa(sigpac)} en SIGPAC` : `${fmtHa(total)} cultivables` }),
+    sinNada ? el('p', { class: 'muted', text: 'Aún no has indicado qué hay sembrado esta campaña. Abre una tierra y pulsa «Editar».' }) : null,
+    el('ul', { class: 'barras' }, filas.map(([c, h]) => {
+      const color = c ? cultivoInfo(c)?.color || SIN_CULTIVO : SIN_CULTIVO;
+      return el('li', {},
+        el('span', { class: 'barra-nombre' }, el('span', { class: 'dot', style: `background:${color}` }), ' ', c ? nombreCultivo(c) : 'Sin indicar'),
+        el('span', { class: 'barra', role: 'img', 'aria-label': `${pct(h)} %` }, el('span', { style: `width:${pct(h)}%;background:${color}` })),
+        el('span', { class: 'barra-valor', text: `${fmtHa(h)} · ${pct(h)} %` }));
+    })));
 }
 
 // ============================================================================
@@ -999,7 +1118,7 @@ function dialogoImportar() {
       } catch { throw new OfflineError(); }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new ApiError(resp.status, data);
-      importarRevisar(data.filas, data.avisos || []);
+      importarRevisar(data.filas, data.avisos || [], data.campana || campanaActual());
     } catch (err) {
       error.textContent = err instanceof OfflineError ? 'Necesitas conexión para importar.' : err.message;
       btn.disabled = false; btn.textContent = 'Leer el fichero';
@@ -1008,7 +1127,7 @@ function dialogoImportar() {
   abrirDialogo('Importar tierras', form);
 }
 
-async function importarRevisar(filas, avisos) {
+async function importarRevisar(filas, avisos, campanaImport = campanaActual()) {
   const progreso = el('progress', { max: filas.length, value: 0 });
   const estado = el('p', { role: 'status', text: `Buscando ${filas.length} tierras en SIGPAC…` });
   abrirDialogo('Importar tierras', avisos.length ? el('div', { class: 'banner' }, avisos.join(' ')) : null, estado, progreso);
@@ -1055,8 +1174,15 @@ async function importarRevisar(filas, avisos) {
     const elegidas = filasUI.filter((x) => x.sel.checked);
     for (const { res, f } of elegidas) {
       await store.guardarRecintos(res.features);
+      const haTotal = res.features.reduce((t, x) => t + (x.properties.ha || 0), 0);
       for (const feat of res.features) {
-        await store.marcarParcela(feat, { nombre: f.nombre, pueblo: res.pueblo, dueno: duenoImport?.dueno() });
+        const extra = {};
+        if (f.cultivo_codigo) Object.assign(extra, { cultivo: f.cultivo_codigo, campana: campanaImport });
+        // La superficie cultivable de la fila se reparte entre los recintos según su tamaño.
+        if (typeof f.cultivable === 'number' && haTotal > 0) {
+          extra.sup_cultivable = Math.round(f.cultivable * ((feat.properties.ha || 0) / haTotal) * 10000) / 10000;
+        }
+        await store.marcarParcela(feat, { nombre: f.nombre, pueblo: res.pueblo, dueno: duenoImport?.dueno(), ...extra });
         recintos++;
       }
     }
@@ -1069,6 +1195,7 @@ async function importarRevisar(filas, avisos) {
       ` · ${cuenta('ya')} ya marcadas · ${problemas} con problemas`),
     problemas ? el('p', { class: 'muted', text: 'Las que tienen problemas no se marcan. Si falta un pueblo o hay varias coincidencias, añádelo en «Pueblos» y vuelve a importar.' }) : null,
     duenoImport ? campo('A nombre de', duenoImport, 'Solo el administrador puede importar tierras para otro usuario.') : null,
+    filas.some((f) => f.cultivo_codigo) ? el('p', { class: 'muted', text: `Los cultivos se guardan en la campaña ${campanaImport}.` }) : null,
     el('div', { class: 'import-lista' }, filasUI.map((x) => x.nodo)),
     el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrarDialogo }), btn));
 }
@@ -1102,6 +1229,7 @@ async function dialogoExportar() {
   const duenos = [...new Map(gs.map((g) => [g.owner_id || 0, g.mia ? 'Mías' : etiquetaDueno(g)])).entries()];
   const selDueno = duenos.length > 1
     ? el('select', {}, el('option', { value: '', text: 'Todas las que veo' }), duenos.map(([id, n]) => el('option', { value: String(id), text: n }))) : null;
+  const selCampana = el('select', {}, listaCampanas(campanaActual()).map((c) => el('option', { value: c, text: c, selected: c === campanaSel })));
   const error = el('p', { class: 'form-error', role: 'alert' });
   const btn = el('button', { class: 'btn btn-primary', type: 'button', text: 'Descargar' });
   btn.addEventListener('click', async () => {
@@ -1110,6 +1238,7 @@ async function dialogoExportar() {
     localStorage.setItem(EXPORT_KEY, JSON.stringify({ formato, agrupar, campos: elegidos }));
     const q = new URLSearchParams({ formato, agrupar, campos: elegidos.join(',') });
     if (selDueno?.value) q.set('dueno', selDueno.value);
+    q.set('campana', selCampana.value);
     btn.disabled = true; btn.textContent = 'Preparando…';
     try {
       const nombre = await descargar(`/api/exportar?${q}`);
@@ -1125,6 +1254,7 @@ async function dialogoExportar() {
     el('p', { class: 'muted', style: 'margin-top:-0.6rem', text: 'Google Earth y QGIS incluyen el dibujo de cada tierra.' }),
     el('h3', { text: 'Una fila por' }), segAgrupar,
     selDueno ? campo('Tierras de', selDueno) : null,
+    campo('Campaña (para el cultivo)', selCampana),
     el('h3', { text: 'Datos' }),
     el('div', { class: 'export-campos' }, checks.map((x) => x.nodo)),
     el('div', { class: 'btn-row' },
@@ -1142,8 +1272,12 @@ function abrirTierra(ref) {
   abrirDialogo(nombreGrupo(g),
     el('p', { class: 'muted' }, `${g.pueblo} · ${refLabel(g.props)}`),
     el('dl', { class: 'kv' },
-      el('dt', { text: 'Superficie' }), el('dd', { text: fmtHa(g.ha) }),
-      el('dt', { text: 'De' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorDueno(g.owner_id)}` }), ' ',
+      el('dt', { text: 'Superficie' }), el('dd', { text: g.cultivableCambiada
+        ? `${fmtHa(g.ha)} SIGPAC · ${fmtHa(g.cultivable)} cultivables` : fmtHa(g.ha) }),
+      el('dt', { text: `Cultivo ${campanaSel}` }), el('dd', {}, g.cultivo
+        ? el('span', { class: 'dot', style: `background:${cultivoInfo(g.cultivo)?.color || SIN_CULTIVO}` }) : null,
+      g.cultivo ? ' ' : null, nombreCultivo(g.cultivo)),
+      el('dt', { text: 'De' }), el('dd', {}, el('span', { class: 'dot', style: `background:${colorDe(g.recintos[0])}` }), ' ',
         g.mia ? 'Tuya' : `${etiquetaDueno(g)}${store.currentUser()?.is_admin ? '' : ' (compartida contigo)'}`),
       el('dt', { text: 'Recintos' }), el('dd', { text: g.recintos.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ') })),
     el('div', { class: 'btn-row' },
@@ -1159,7 +1293,7 @@ function abrirTierra(ref) {
     el('h3', { text: `Notas (${notas.length})`, style: 'margin-top:1.25rem' }),
     notas.length ? el('div', {}, notas.map(tarjetaNota)) : el('p', { class: 'muted', text: 'Sin notas todavía.' }),
     g.editable ? el('div', { class: 'btn-row' },
-      el('button', { class: 'btn', type: 'button', text: 'Cambiar nombre', onclick: () => editarTierra(g) }),
+      el('button', { class: 'btn', type: 'button', text: 'Editar', onclick: () => editarTierra(g) }),
       store.currentUser()?.is_admin ? el('button', { class: 'btn', type: 'button', text: 'Cambiar dueño', onclick: () => cambiarDueno(g) }) : null,
       el('button', { class: 'btn btn-danger', type: 'button', text: g.mia ? 'Ya no es mía' : 'Quitar tierra', onclick: () => quitarTierra(g) }))
       : el('p', { class: 'muted', style: 'margin-top:1rem', text: 'Es una tierra compartida contigo: puedes verla y escribir notas, pero solo su dueño puede cambiarla.' }));
@@ -1199,13 +1333,17 @@ function dialogoImprimir(g, volver = () => abrirTierra(g.ref)) {
     titular: g.mia ? (store.currentUser()?.display_name || '—') : etiquetaDueno(g),
     recintos: g.recintos.map((r) => ({ props: r.props, geom: r.geom, ha: r.ha })),
     notaKeys: g.keys,
+    extra: [
+      g.cultivableCambiada ? ['Superficie cultivable', fmtHa(g.cultivable)] : null,
+      g.cultivo ? [`Cultivo ${campanaSel}`, nombreCultivo(g.cultivo)] : null,
+    ].filter(Boolean),
     volver,
   });
 }
 
 // Imprime uno o varios recintos (sean tuyos o no). `parcela` = todos los recintos
 // de la misma parcela, para ofrecer imprimirla entera.
-function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = null, notaKeys = null, volver = cerrarDialogo }) {
+function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = null, notaKeys = null, extra = [], volver = cerrarDialogo }) {
   const conNotas = el('input', { type: 'checkbox', checked: true });
   const entera = el('input', { type: 'checkbox' });
   const estado = el('p', { role: 'status', class: 'muted' });
@@ -1228,6 +1366,7 @@ function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = 
       subtitulo: `${pueblo} · ${refLabel(p)}`,
       datos: [
         ['Superficie', fmtHa(lista.reduce((t, r) => t + (r.ha || 0), 0))],
+        ...(entera.checked && parcela ? [] : extra),
         ['Dueño', titular],
         ['Referencia SIGPAC', `${p.provincia}:${p.municipio}:${p.agregado}:${p.zona}:${p.poligono}:${p.parcela}`],
         ['Recintos', lista.map((r) => `${r.props.recinto} (${fmtHa(r.ha)})`).join(', ')],
@@ -1249,14 +1388,56 @@ function dialogoImprimirRecintos({ titulo, pueblo, titular, recintos, parcela = 
 
 function editarTierra(g) {
   const nombre = el('input', { maxlength: 80, value: g.nombre });
+  // Cultivo por campaña: se edita una copia y se guarda todo junto.
+  const cultivos = {};
+  for (const r of g.recintos) Object.assign(cultivos, r.cultivos || {});
+  const selCampana = el('select', {}, listaCampanas(campanaActual()).map((c) => el('option', { value: c, text: c, selected: c === campanaSel })));
+  const selCultivo = el('select', {});
+  const pintarCultivo = () => rellenar(selCultivo, el('option', { value: '', text: 'Sin indicar' }),
+    (config.cultivos || []).map((c) => el('option', { value: c.codigo, text: c.nombre, selected: cultivos[selCampana.value] === c.codigo })));
+  pintarCultivo();
+  selCampana.addEventListener('change', pintarCultivo);
+  selCultivo.addEventListener('change', () => {
+    if (selCultivo.value) cultivos[selCampana.value] = selCultivo.value; else delete cultivos[selCampana.value];
+  });
+  // Texto con teclado numérico: así se puede escribir la coma decimal en cualquier móvil.
+  const decimal = (n) => String(Math.round(n * 10000) / 10000).replace('.', ',');
+  const sup = el('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', class: 'sup-cultivable',
+    placeholder: decimal(g.ha), value: g.cultivableCambiada ? decimal(g.cultivable) : '' });
+  // Color propio: muestras grandes, fáciles de tocar.
+  let color = g.color;
+  const muestras = el('div', { class: 'muestras', role: 'group', 'aria-label': 'Color de la tierra' });
+  const pintarMuestras = () => rellenar(muestras,
+    el('button', { type: 'button', class: 'muestra-color ninguno', 'aria-pressed': String(!color), 'aria-label': 'Sin color elegido', text: '✕', onclick: () => { color = ''; pintarMuestras(); } }),
+    COLORES_ELEGIBLES.map((c) => el('button', { type: 'button', class: 'muestra-color', style: `background:${c}`, 'aria-pressed': String(color === c),
+      'aria-label': `Color ${c}`, onclick: () => { color = c; pintarMuestras(); } })));
+  pintarMuestras();
+  const error = el('p', { class: 'form-error', role: 'alert' });
   const form = el('form', {},
     campo('Nombre de la tierra', nombre),
+    el('h3', { text: 'Cultivo' }),
+    el('div', { class: 'fila-campos' }, campo('Campaña', selCampana), campo('Sembrado de', selCultivo)),
+    campo('Superficie cultivable (ha)', sup, `Déjalo vacío para usar la de SIGPAC (${fmtHa(g.ha)}). Es la que cuenta en las métricas.`),
+    el('h3', { text: 'Color en el mapa' }),
+    muestras,
+    el('p', { class: 'muted', text: 'Se ve cuando la leyenda está en «Colorear por: Mi color».' }),
+    error,
     el('div', { class: 'btn-row' },
       el('button', { class: 'btn', type: 'button', text: 'Cancelar', onclick: () => abrirTierra(g.ref) }),
       el('button', { class: 'btn btn-primary', type: 'submit', text: 'Guardar' })));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    for (const r of g.recintos) await store.editarParcela(r.key, { nombre: nombre.value.trim() });
+    const txt = sup.value.trim().replace(',', '.');
+    const total = txt === '' ? null : Number(txt);
+    if (total !== null && (!Number.isFinite(total) || total < 0 || total > g.ha * 1.05 + 0.001)) {
+      error.textContent = `La superficie cultivable tiene que estar entre 0 y ${fmtHa(g.ha)}.`;
+      return;
+    }
+    for (const r of g.recintos) {
+      // La superficie cultivable se reparte entre los recintos según su tamaño.
+      const parte = total === null ? null : (g.ha > 0 ? Math.round(total * ((r.ha || 0) / g.ha) * 10000) / 10000 : 0);
+      await store.editarParcela(r.key, { nombre: nombre.value.trim(), cultivos: { ...cultivos }, sup_cultivable: parte, color });
+    }
     toast('Guardado.');
     abrirTierra(g.ref);
   });

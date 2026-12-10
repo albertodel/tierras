@@ -75,6 +75,21 @@ export function colorDueno(ownerId) {
   return PALETTE[((Number(ownerId) || 1) - 1) % PALETTE.length];
 }
 
+// ---- Cultivos y campañas (septiembre a agosto) ----
+export const SIN_CULTIVO = '#9e9e9e';
+export function campanaActual(hoy = new Date()) {
+  const y = hoy.getMonth() >= 8 ? hoy.getFullYear() : hoy.getFullYear() - 1;
+  return `${y}/${String((y + 1) % 100).padStart(2, '0')}`;
+}
+// Las campañas que se ofrecen: tres anteriores, la actual y la siguiente.
+export function listaCampanas(actual = campanaActual()) {
+  const y = Number(actual.slice(0, 4));
+  return [y + 1, y, y - 1, y - 2, y - 3].map((a) => `${a}/${String((a + 1) % 100).padStart(2, '0')}`);
+}
+// Colores que puede elegir cada usuario para sus tierras.
+export const COLORES_ELEGIBLES = ['#e53935', '#fb8c00', '#c0ca33', '#43a047', '#00acc1', '#1e88e5',
+  '#5e35b1', '#d81b60', '#6d4c41', '#ffffff', '#212121'];
+
 export function toast(message, { error = false, action = null, timeout = 3500 } = {}) {
   const box = document.getElementById('toasts');
   // Un aviso cada vez (el nuevo sustituye al anterior), para no tapar la pantalla.

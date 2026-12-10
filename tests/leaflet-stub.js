@@ -6,6 +6,7 @@
   function bounds(w, s, e, n) {
     return {
       getWest: () => w, getSouth: () => s, getEast: () => e, getNorth: () => n,
+      getCenter: () => ({ lat: (s + n) / 2, lng: (w + e) / 2 }),
       pad: () => bounds(w, s, e, n), intersects: () => true,
     };
   }
@@ -36,6 +37,10 @@
           return 2 * R * Math.asin(Math.sqrt(h));
         },
         getZoom: () => zoom, getCenter: () => center,
+        latLngToContainerPoint(ll) {
+          const k = 256 * 2 ** zoom / 360;
+          return { x: (ll.lng - center.lng) * k, y: (center.lat - ll.lat) * k * 1.33 };
+        },
         getBounds: () => bounds(center.lng - 0.01, center.lat - 0.006, center.lng + 0.01, center.lat + 0.006),
         setView(ll, z) { center = { lat: ll[0], lng: ll[1] }; zoom = z; m.fire('moveend'); m.fire('zoomend'); return m; },
         fitBounds() { m.fire('moveend'); return m; },

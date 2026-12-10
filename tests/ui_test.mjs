@@ -147,7 +147,7 @@ await page.click('.tab[data-view=tierras]');
 ok((await page.textContent('#tierras-content')).includes('de Alberto'), 'la tierra compartida indica su dueño');
 await page.click('#tierras-content .list-item');
 const ficha = await page.textContent('dialog');
-ok(ficha.includes('compartida contigo') && !ficha.includes('Cambiar nombre'), 'tierra compartida: se ve pero no se puede cambiar');
+ok(ficha.includes('compartida contigo') && !(await page.$('dialog button:text-is("Editar")')), 'tierra compartida: se ve pero no se puede cambiar');
 await page.screenshot({ path: `${SHOTS}/20-compartida.png` });
 await page.click('#dialog-close');
 await page.click('#avatar-btn');
@@ -362,6 +362,54 @@ ok(ley2.includes('Alberto (@alberto2)') && ley2.includes('Tus tierras'), 'la ley
 await page.click('.tab[data-view=mapa]');
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${SHOTS}/25-leyenda.png` });
+
+// 9n. Cultivo, superficie cultivable, color propio, métricas y etiquetas
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content .list-item:has-text("El Pico")');
+await page.click('dialog >> button:has-text("Editar")');
+await page.waitForSelector('dialog form select');
+await page.fill('dialog form input >> nth=0', 'La Hoya');
+await page.selectOption('dialog form select >> nth=1', { label: 'Cebada' });
+await page.fill('dialog form input.sup-cultivable', '0,5');
+await page.click('dialog .muestra-color >> nth=2');
+await page.screenshot({ path: `${SHOTS}/26-editar-tierra.png`, fullPage: true });
+await page.click('dialog button[type=submit]');
+await page.waitForSelector('dialog >> text=Cultivo 2026/27');
+const ficha2 = await page.textContent('dialog');
+ok(ficha2.includes('Cebada') && ficha2.includes('0,50 ha cultivables'), 'la ficha muestra cultivo y superficie cultivable');
+await page.click('#dialog-close');
+await page.waitForFunction(() => document.querySelector('#sync-chip').textContent.includes('Al día'), null, { timeout: 8000 });
+const met = await page.textContent('#tierras-content .metricas');
+ok(met.includes('Cebada') && met.includes('Sin indicar') && met.includes('cultivables de') && met.includes('%'), `métricas por cultivo (${met.replace(/\s+/g, ' ').trim()})`);
+ok((await page.$$eval('#tierras-content .list-item', (ls) => ls.map((l) => l.textContent).join('|'))).includes('Cebada'), 'la lista muestra el cultivo');
+await page.screenshot({ path: `${SHOTS}/27-metricas.png`, fullPage: true });
+await page.click('.tab[data-view=mapa]');
+await page.waitForSelector('#leyenda select');
+await page.selectOption('#leyenda select', 'cultivo');
+await page.waitForFunction(() => document.querySelector('#leyenda').textContent.includes('Cebada'));
+const leyC = await page.textContent('#leyenda');
+ok(leyC.includes('Cebada · 0,50 ha') && leyC.includes('Sin indicar'), `leyenda por cultivo (${leyC.replace(/\s+/g, ' ').trim()})`);
+ok(await page.evaluate(() => window.__L_layers.some((l) => l.opts?.style?.color === '#9ccc65')), 'en el mapa la tierra sale con el color de la cebada');
+await page.screenshot({ path: `${SHOTS}/28-leyenda-cultivo.png` });
+await page.selectOption('#leyenda select >> nth=0', 'propio');
+await page.waitForFunction(() => document.querySelector('#leyenda').textContent.includes('La Hoya'));
+ok(await page.evaluate(() => window.__L_layers.some((l) => l.opts?.style?.color === '#fb8c00')), 'modo «Mi color»: la tierra sale con el color elegido');
+const mismaVista = await page.evaluate(() => localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('tierras.colorear.'))));
+ok(mismaVista === 'propio', 'el modo de color se recuerda por cuenta');
+// Dos tierras con el mismo nombre, una al lado de otra: de lejos, una sola etiqueta.
+const visibles = async (z) => page.evaluate(async (zoom) => {
+  window.__map.setView([41.8005, -3.4995], zoom);
+  return (await import(document.querySelector('script[type=module]').src.replace('app.js', 'map.js'))).etiquetasVisibles();
+}, z);
+const lejos = await visibles(15);
+const cerca = await visibles(19);
+ok(lejos.filter((t) => t === 'La Hoya').length === 1 && cerca.filter((t) => t === 'La Hoya').length === 2,
+  `etiquetas repetidas: de lejos ${lejos.length}, de cerca ${cerca.length} (una por tierra, no por recinto)`);
+await page.click('.tab[data-view=tierras]');
+await page.click('#tierras-content button:has-text("Exportar")');
+await page.waitForSelector('dialog >> text=Campaña (para el cultivo)');
+ok(true, 'exportar: se elige la campaña del cultivo');
+await page.click('#dialog-close');
 
 // 10. Escritorio
 await page.setViewportSize({ width: 1280, height: 800 });
